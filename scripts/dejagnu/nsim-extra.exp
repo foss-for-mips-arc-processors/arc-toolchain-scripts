@@ -1,0 +1,258 @@
+# Helpers to run nSIM as a GDB server for the gdb-nsim board.
+#
+# Environment:
+#   DEJAGNU_NSIM_EXE      nSIM executable (default nsimdrv from PATH)
+#   DEJAGNU_NSIM_OPTIONS  Extra nSIM options
+
+# Close the connection to nSIM, which should then die.
+proc nsim_close {} {
+    global board_info board
+    global errorInfo
+
+    verbose "nsim_close" 3
+
+    # Close nSIM if it is running
+    if {[board_info $board exists nsim_id]} {
+        set nsim_id [board_info $board nsim_id]
+        if {[catch {close -i $nsim_id}]} {
+            verbose "nsim_close: failed to close $nsim_id: $errorInfo"
+        }
+
+        if {[catch {wait -i $nsim_id}]} {
+            verbose "nsim_close: failed to wait for $nsim_id: $errorInfo"
+        }
+
+        unset_board_info nsim_id
+    }
+}
+
+# Open a connection to nSIM on a given port. Kills off any pre-existing
+# nSIM. Sets the netport for the board to the supplied value.
+proc nsim_open { portnum } {
+    global board_info board
+    verbose "nsim_open $portnum" 3
+
+    # Close any existing nSIM, then spawn a new one, saving its spawn_id and
+    # portnum and setting the netport. nSIM output is redirected to /dev/null
+    # through a shell: nobody reads it and a full pty buffer blocks nSIM.
+    nsim_close
+
+    spawn sh -c "[board_info $board nsim_exe] -port $portnum [board_info $board nsim_flags] >/dev/null 2>/dev/null"
+
+    unset_board_info nsim_id
+    set_board_info nsim_id $spawn_id
+    unset_board_info nsim_port
+    set_board_info nsim_port $portnum
+    unset_board_info netport
+    set_board_info netport ":$portnum"
+
+    arc_wait_for_port $portnum
+}
+
+# Set up the board: nSIM executable and options, a free port, and start nSIM.
+proc nsim_setup_board {} {
+    if {[info exists ::env(DEJAGNU_NSIM_EXE)]} {
+        set_board_info nsim_exe $::env(DEJAGNU_NSIM_EXE)
+    } else {
+        set_board_info nsim_exe nsimdrv
+    }
+    set_board_info nsim_flags [join [nsim_create_flags]]
+    nsim_open [arc_get_free_port]
+}
+
+proc nsim_arc_flags {} {
+    set nsim_flags {}
+
+    if {[check_target_arc64_64]} {
+        lappend nsim_flags \
+            -p nsim_isa_family=arc64 \
+            -p nsim_isa_div_rem_option=2 \
+            -p nsim_isa_mpy_option=9 \
+            -p nsim_isa_mpy64=1 \
+            -p nsim_isa_div64_option=1 \
+            -p nsim_isa_has_fp=1 \
+            -p nsim_isa_fp_vec_option=1 \
+            -p nsim_isa_fp_hp_option=1 \
+            -p nsim_isa_fp_dp_option=1 \
+            -p nsim_isa_fp_div_option=1 \
+            -p nsim_isa_fp_num_regs=32 \
+            -p nsim_isa_unaligned_option=1
+    } elseif {[check_target_arc64_32]} {
+        lappend nsim_flags \
+            -p nsim_isa_family=av3hs \
+            -p nsim_isa_pc_size=32 \
+            -p nsim_isa_addr_size=32 \
+            -p nsim_isa_swap_option=1 \
+            -p nsim_isa_bitscan_option=1 \
+            -p nsim_isa_div_rem_option=2 \
+            -p nsim_isa_mpy_option=9 \
+            -p nsim_isa_unaligned_option=1
+    } elseif {[check_target_arc700]} {
+        lappend nsim_flags \
+            -p nsim_isa_family=a700 \
+            -on nsim_isa_sat \
+            -on nsim_isa_mpy32
+    } elseif {[check_target_arc600]} {
+        lappend nsim_flags \
+            -p nsim_isa_family=a600 \
+            -p nsim_isa_core=6 \
+            -on nsim_isa_sat
+    } elseif {[check_target_arc601]} {
+        lappend nsim_flags \
+            -p nsim_isa_family=a601 \
+            -p nsim_isa_core=6 \
+            -on nsim_isa_sat
+    } elseif {[check_target_archs]} {
+        lappend nsim_flags \
+            -p nsim_isa_family=av2hs \
+            -p nsim_isa_core=3 \
+            -on nsim_isa_sat
+        # Assume the SQRT is defined when we use DSP extensions
+        if {[check_target_arc "__ARC_DSP__"] == 1} {
+            lappend nsim_flags \
+                -p nsim_isa_dsp_divsqrt_option=2 \
+                -p nsim_isa_dsp_wide_option=1
+        }
+    } elseif {[check_target_arcem]} {
+        lappend nsim_flags \
+            -p nsim_isa_family=av2em \
+            -p nsim_isa_core=3 \
+            -on nsim_isa_sat
+    } else {
+        perror "Unknown ARC CPU configuration for nSIM"
+    }
+
+    set nsim_gcc_mapping {
+        "__ARC64_ATOMIC_1__"	1	nsim_isa_atomic_option=1
+        "__ARC64_ATOMIC_2__"	1	nsim_isa_atomic_option=2
+        "__ARC64_ATOMIC_3__"	1	nsim_isa_atomic_option=3
+        "__ARC64_LL64__"		1	nsim_isa_ll64_option=1
+        "__ARC64_M128__"		1	nsim_isa_m128_option=1
+        "__ARC64_WIDE_VECTOR__"	1	nsim_isa_fp_wide_option=1
+        "__ARC_ATOMIC__"		1	nsim_isa_atomic_option=1
+        "__ARC_BARREL_SHIFTER__"	0	nsim_isa_shift_option=0
+        "__ARC_CODE_DENSITY__"	1	nsim_isa_code_density_option=2
+        "__ARC_DIVREM__"		1	nsim_isa_div_rem_option=2
+        "__ARC_FPU_ASSIST__"	1	nsim_isa_fpuda_option=1
+        "__ARC_FPU_DP__"		1	nsim_isa_fpud_option=1
+        "__ARC_FPU_DP_DIV__"	1	nsim_isa_fpud_div_option=1
+        "__ARC_FPU_DP_FMA__"	1	nsim_isa_fpu_mac_option=1
+        "__ARC_FPU_SP__"		1	nsim_isa_fpus_option=1
+        "__ARC_FPU_SP_DIV__"	1	nsim_isa_fpus_div_option=1
+        "__ARC_FPU_SP_FMA__"	1	nsim_isa_fpu_mac_option=1
+        "__ARC_FPX_SP__"		1	nsim_isa_spfp=fast
+        "__ARC_FPX_DP__"		1	nsim_isa_dpfp=fast
+        "__ARC_LL64__"		1	nsim_isa_ll64_option=1
+        "__ARC_MPY_WLH1__"		1	nsim_isa_mpy_option=2
+        "__ARC_MPY_WLH2__"		1	nsim_isa_mpy_option=3
+        "__ARC_MPY_WLH3__"		1	nsim_isa_mpy_option=4
+        "__ARC_MPY_WLH4__"		1	nsim_isa_mpy_option=5
+        "__ARC_MPY_WLH5__"		1	nsim_isa_mpy_option=6
+        "__ARC_MPY_DMPY__"		1	nsim_isa_mpy_option=7
+        "__ARC_MPY_MACD__"		1	nsim_isa_mpy_option=8
+        "__ARC_MPY_QMACW__"		1	nsim_isa_mpy_option=9
+        "__ARC_MULT32__"		1	nsim_isa_mult32=1
+        "__ARC_MUL32BY16__"		1	nsim_isa_mul32x16=1
+        "__ARC_NORM__"		0	nsim_isa_bitscan_option=0
+        "__ARC_RF16__"		1	nsim_isa_rgf_num_regs=16
+        "__ARC_DSP__"               1       nsim_isa_dsp_option=3
+    }
+
+    foreach {gcc_define set_if_defined nsim_prop} $nsim_gcc_mapping {
+        if {[check_target_arc $gcc_define] == $set_if_defined} {
+            lappend nsim_flags -p $nsim_prop
+        }
+    }
+
+    lappend nsim_flags -on nsim_emt
+
+    return $nsim_flags
+}
+
+proc nsim_riscv_flags {} {
+    # Extensions known to nSIM.
+    set allowed {
+        i m a f d c e h v zfh zfhmin zhinx zhinxmin zfinx zdinx zfa zicsr
+        zifencei zicond zihintpause zba zbb zbc zbs zca zcb zcf zcd zcmp zcmt
+        zicbom zicboz zicbop zvl32b zvl64b zvl128b zvl256b zvl512b zvl1024b
+        zve32x zve32f zve64x zve64f zve64d
+    }
+
+    if {[check_target_riscv64]} {
+        set family rv64
+    } else {
+        set family rv32
+    }
+
+    set exts {}
+    foreach ext [riscv_target_extensions] {
+        if {[lsearch -exact $allowed $ext] >= 0} {
+            lappend exts $ext
+        }
+    }
+
+    return [list \
+                -p nsim_isa_family=$family \
+                -p nsim_isa_ext=-all.[join $exts .] \
+                -p nsim_semihosting=1 \
+                -p enable_exceptions=1]
+}
+
+# Return nSIM options for the target selected by the multilib flags.
+proc nsim_create_flags {} {
+    if {[check_target_arcv]} {
+        set nsim_flags [nsim_riscv_flags]
+    } else {
+        set nsim_flags [nsim_arc_flags]
+    }
+
+    lappend nsim_flags -on nsim_fast -gdb -reconnect
+
+    if {[info exists ::env(DEJAGNU_NSIM_OPTIONS)]} {
+        lappend nsim_flags {*}$::env(DEJAGNU_NSIM_OPTIONS)
+    }
+
+    return $nsim_flags
+}
+
+# nSIM keeps state (e.g. breakpoints left inserted by a previous test) across
+# GDB sessions because it is started with -reconnect. That state makes later
+# tests stop with a spurious SIGTRAP. Restart nSIM before every test file;
+# the GDB testsuite calls gdb_init once per test file and documents it as
+# overridable from a board file.
+proc gdb_init { args } {
+    global board
+    if {![info exists board]} {
+        set board [target_info name]
+    }
+    if {[target_info exists nsim_port]} {
+        nsim_open [target_info nsim_port]
+    }
+    return [default_gdb_init {*}$args]
+}
+
+# Reboot nSIM: close it and reopen it on the same port. Naming of this proc
+# is dictated by DejaGnu (<board>_reboot).
+#
+# This can be called very early on, before the board has been set up. We cheat
+# and set it up if it doesn't exist.
+#
+# @param[in] connhost  The connected host (always gdb-nsim here)
+# @param[in] args      Any remaining args (unused here)
+proc gdb-nsim_reboot { connhost args } {
+    global board_info board env
+    verbose "gdb-nsim_reboot $connhost $args" 3
+
+    # Do we have board?
+    if {![info exists board]} {
+        set board $connhost
+    }
+
+    # GDB testsuite has an unfortunate trait - it reboots target after
+    # recording TCP port involved. As a result if we would try to generate new
+    # port number after reboot, test would fail, as it would use old TCP port
+    # number.
+    nsim_open [target_info nsim_port]
+
+    return 1
+}

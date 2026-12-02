@@ -1,0 +1,16 @@
+# Board for running the GDB testsuite with nSIM as a GDB server, for ARC and
+# RISC-V targets. The nSIM options are derived from the multilib
+# flags (board variant, e.g. gdb-nsim/-mcpu=archs) by nsim_create_flags.
+#
+# Usage:
+#   runtest --tool gdb --target_board=gdb-nsim[/<multilib flags>]
+#
+# See gdb-common.exp and nsim-extra.exp for the environment variables.
+
+search_and_load_file "library file" "gdb-common.exp" ${boards_dir}
+search_and_load_file "library file" "nsim-extra.exp" ${boards_dir}
+
+# Set a timeout for nSIM.
+set_board_info sim_time_limit 1200
+
+nsim_setup_board

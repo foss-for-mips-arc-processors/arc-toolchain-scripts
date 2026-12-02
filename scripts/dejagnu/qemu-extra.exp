@@ -1,0 +1,153 @@
+# Helpers to run QEMU (system mode) as a GDB server for the gdb-qemu board.
+# QEMU accepts one GDB connection and exits when GDB kills the program, so
+# the board starts a fresh QEMU before every download.
+#
+# Environment:
+#   DEJAGNU_QEMU_BIN      QEMU executable (default selected by the target)
+#   DEJAGNU_QEMU_CPU      Value of the -cpu option (default selected by the
+#                         target)
+#   DEJAGNU_QEMU_OPTIONS  Extra QEMU options
+
+set ::qemu_id ""
+set ::qemu_pid ""
+
+# Return the -cpu value for RISC-V
+proc qemu_riscv_cpu { exts } {
+    if {[check_target_riscv64]} {
+        set cpu rv64
+    } else {
+        set cpu rv32
+    }
+    append cpu ",mmu=false,pmp=false"
+
+    foreach ext $exts {
+        # QEMU does not list zvl extensions.
+        if {![string match zvl* $ext]} {
+            append cpu ",$ext=true"
+        }
+    }
+
+    # QEMU enables some extensions by default; disable them when not selected.
+    foreach ext {i h e g m a f d c s u v zifencei zihintpause zawrs zfa zihintntl} {
+        if {[lsearch -exact $exts $ext] < 0} {
+            append cpu ",$ext=false"
+        }
+    }
+
+    return $cpu
+}
+
+# Select the QEMU executable and options for the target selected by the
+# multilib flags.  Sets ::qemu_bin and ::qemu_flags.
+proc qemu_create_flags {} {
+    set riscv [check_target_arcv]
+
+    if {$riscv} {
+        if {[check_target_riscv64]} {
+            set bin qemu-system-riscv64
+        } else {
+            set bin qemu-system-riscv32
+        }
+        set cpu [qemu_riscv_cpu [riscv_target_extensions]]
+    } elseif {[check_target_arcem]} {
+        set bin qemu-system-arc
+        set cpu arcem,enable-exceptions=false
+    } elseif {[check_target_archs]} {
+        set bin qemu-system-arc
+        set cpu archs,enable-exceptions=false
+    } elseif {[check_target_arc64_32]} {
+        set bin qemu-system-arc32
+        set cpu hs5x,enable-exceptions=false
+    } elseif {[check_target_arc64_64]} {
+        set bin qemu-system-arc64
+        set cpu hs6x,enable-exceptions=false
+    } else {
+        perror "Unsupported CPU configuration for QEMU"
+        exit 1
+    }
+
+    if {[info exists ::env(DEJAGNU_QEMU_BIN)]} {
+        set bin $::env(DEJAGNU_QEMU_BIN)
+    }
+    if {[info exists ::env(DEJAGNU_QEMU_CPU)]} {
+        set cpu $::env(DEJAGNU_QEMU_CPU)
+    }
+
+    if {$riscv} {
+        set flags [list -cpu $cpu -machine none -m 4G -nographic \
+                       -monitor none -serial none \
+                       -semihosting-config enable=on]
+    } else {
+        set flags [list -cpu $cpu -M arc-sim -nographic -no-reboot \
+                       -monitor none -semihosting]
+    }
+
+    if {[info exists ::env(DEJAGNU_QEMU_OPTIONS)]} {
+        lappend flags {*}$::env(DEJAGNU_QEMU_OPTIONS)
+    }
+
+    set ::qemu_bin $bin
+    set ::qemu_flags [join $flags]
+}
+
+# Stop the running QEMU (if any).
+proc qemu_close {} {
+    global errorInfo
+    verbose "qemu_close" 3
+
+    if {$::qemu_pid ne ""} {
+        catch {exec kill -TERM $::qemu_pid}
+    }
+    if {$::qemu_id ne ""} {
+        if {[catch {close -i $::qemu_id}]} {
+            verbose "qemu_close: failed to close $::qemu_id: $errorInfo"
+        }
+        if {[catch {wait -i $::qemu_id}]} {
+            verbose "qemu_close: failed to wait for $::qemu_id: $errorInfo"
+        }
+    }
+    set ::qemu_id ""
+    set ::qemu_pid ""
+}
+
+# Start QEMU listening for GDB on PORTNUM, and wait until it listens.
+proc qemu_open { portnum } {
+    verbose "qemu_open $portnum" 3
+
+    qemu_close
+
+    set cmd "exec $::qemu_bin $::qemu_flags -gdb tcp::$portnum -S"
+    # Run QEMU without a controlling pty output: the guest output
+    # (semihosting console) would fill the pipe otherwise.  "exec" makes
+    # the pid of the spawned process the pid of QEMU itself.
+    spawn sh -c "$cmd </dev/null >/dev/null 2>>qemu-stderr.log"
+    set ::qemu_id $spawn_id
+    set ::qemu_pid [exp_pid -i $spawn_id]
+
+    arc_wait_for_port $portnum
+    set ::qemu_port $portnum
+}
+
+# Set up the board: QEMU executable and options and a free port.  QEMU itself
+# is started by the gdb_target_monitor wrapper of the board.
+proc qemu_setup_board {} {
+    qemu_create_flags
+    set ::qemu_port [arc_get_free_port]
+    set_board_info netport ":$::qemu_port"
+}
+
+# Do not leave QEMU processes behind when runtest exits.
+if {[info commands qemu_real_exit] eq ""} {
+    rename exit qemu_real_exit
+    proc exit { args } {
+        catch qemu_close
+        qemu_real_exit {*}$args
+    }
+}
+
+proc gdb-qemu_reboot { connhost args } {
+    verbose "gdb-qemu_reboot $connhost $args" 3
+    # The port must stay the same: the GDB testsuite already knows it.
+    qemu_open $::qemu_port
+    return 1
+}

@@ -1,0 +1,97 @@
+# Common part of the gdb-nsim and gdb-qemu boards: the simulator runs as a GDB
+# server and the tests drive it with a real GDB through "target remote".
+#
+# Environment:
+#   DEJAGNU_CFLAGS, DEJAGNU_LDFLAGS, DEJAGNU_LDSCRIPT
+
+set_board_info target_install ${target_triplet}
+
+# Load the generic configuration for this board. This will define a basic set
+# of routines needed by the tool to communicate with the board.
+load_generic_config "gdb-comm"
+
+search_and_load_file "library file" "arc-common.exp" ${boards_dir}
+
+# GDB tests require special treatment, they ignore "gdb-comm" configuration
+# unless "monitor" GDB test suite configuration is loaded.
+if {$tool == "gdb"} {
+    load_lib "../config/monitor.exp"
+}
+
+# Multilib flags come with the board variant (e.g. gdb-qemu/-mcpu=hs5x).
+process_multilib_options ""
+
+set_board_info compiler "[find_gcc]"
+
+set xcflags ""
+if {[info exists ::env(DEJAGNU_CFLAGS)]} {
+    set xcflags $env(DEJAGNU_CFLAGS)
+}
+
+# GCC generates improper DWARF info when frame-pointer is involved - all
+# variables in debug information are specified relatively to FP register
+# instead of a virtual frame base, hence this information is invalid in
+# prologue and epilogue. Since GDB doesn't epilogue (at least as of now),
+# some watchpoint tests fail, because they get an extra watchpoint value
+# change even though it is not a variable that has changed, by a FP
+# register in epilogue.
+if {$tool == "gdb"} {
+    lappend xcflags -fomit-frame-pointer
+}
+
+set xldflags ""
+if {[info exists ::env(DEJAGNU_LDFLAGS)]} {
+    set xldflags $env(DEJAGNU_LDFLAGS)
+}
+
+set_board_info cflags "[libgloss_include_flags] $xcflags [newlib_include_flags]"
+set_board_info ldflags "[libgloss_link_flags] $xldflags [newlib_link_flags]"
+
+if {[info exists ::env(DEJAGNU_LDSCRIPT)]} {
+    set_board_info ldscript $env(DEJAGNU_LDSCRIPT)
+} else {
+    set_board_info ldscript ""
+}
+
+set_board_info gdb_protocol "remote"
+
+# Use 'continue' instead of 'run' when executing a test
+set_board_info gdb_run_command "continue"
+
+# Sometimes GDB cannot connect to the simulator and reboots it. By default
+# amount of reboots is limited to 15, after that all execution tests will be
+# reported as UNTESTED. We need to set an effectively infinite number of
+# reboots so that all execute tests will finish.
+set_board_info max_reload_reboots 1500000
+
+# Doesn't pass arguments or signals, can't return results, and doesn't
+# do inferiorio.
+set_board_info noargs 1
+set_board_info gdb,nosignals 1
+set_board_info gdb,noresults 1
+set_board_info gdb,noinferiorio 1
+set_board_info needs_status_wrapper ""
+
+if {$tool == "gdb"} {
+    # The program is started by the GDB server.  Every run reloads it with
+    # "load", which also sets the PC to the ELF entry point.
+    set_board_info use_gdb_stub 1
+    set_board_info gdb,do_reload_on_run 1
+    set_board_info gdb,no_hardware_watchpoints 1
+    # This duplicates the one without 'gdb,'
+    set_board_info gdb,noargs 1
+    set_board_info gdb,nofileio 1
+}
+
+# Tests may recognize this board as a simulator and reduce amount
+# of computations.
+set_board_info is_simulator 1
+
+# Standard gdb_comm_leave will simply disconnect from target and will reuse
+# same GDB for next test. Restart GDB completely instead: GDB might misbehave
+# when it loads a new file with the same name or connects to a target with a
+# PC and BLINK already set.
+proc gdb_comm_leave { } {
+    verbose "gdb_comm_leave: quit GDB"
+    quit_gdb
+}

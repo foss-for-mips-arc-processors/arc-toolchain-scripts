@@ -1,0 +1,160 @@
+# Return predefined macros of the target compiler used with the multilib
+# flags of the current board.
+proc arc_target_defines { } {
+    global board
+
+    if {[info exists board]} {
+        set target_board $board
+    } else {
+        set target_board [target_info name]
+    }
+
+    if { [board_info $target_board exists compiler] } {
+        set compiler [board_info $target_board compiler]
+    } else {
+        set compiler [find_gcc]
+    }
+
+    if { $compiler == "" } {
+        return ""
+    }
+
+    regexp "/.* " $compiler compiler
+    set compiler [string trimright $compiler " "]
+    verbose "compiler is $compiler"
+
+    if { [which $compiler] == 0 } {
+        return ""
+    }
+
+    if { [board_info $target_board exists multilib_flags] } {
+        set opts [board_info $target_board multilib_flags]
+    } else {
+        set opts ""
+    }
+
+    set result [eval exec $compiler $opts -dM -E - < /dev/null]
+    verbose "Default defines : $result" 4
+    return $result
+}
+
+# Use the multilib flags and check if we compile for the feature
+# passed into ARG
+proc check_target_arc { arg } {
+    return [regexp "$arg" [arc_target_defines]]
+}
+
+proc check_target_arcv { } {
+    return [check_target_arc "__riscv"]
+}
+
+proc check_target_riscv32 { } {
+    return [check_target_arc {#define __riscv_xlen 32\M}]
+}
+
+proc check_target_riscv64 { } {
+    return [check_target_arc {#define __riscv_xlen 64\M}]
+}
+
+# Return the list of RISC-V extensions enabled by the compiler flags, e.g.
+# {i m a f d c zicsr zifencei ...}. Extension macros are the __riscv_<ext>
+# defines with a version value (e.g. __riscv_m 2000000); other __riscv_*
+# macros (xlen, flen, mul, cmodel_*...) have small values and are skipped.
+proc riscv_target_extensions { } {
+    set base {}
+    set multi {}
+    foreach {- name version} [regexp -all -inline \
+                                  {#define __riscv_([a-z][a-z0-9]*) ([0-9]+)} \
+                                  [arc_target_defines]] {
+        if {$version < 1000000} {
+            continue
+        }
+        if {[string length $name] == 1} {
+            lappend base $name
+        } elseif {[string match {[zsx]*} $name]} {
+            lappend multi $name
+        }
+    }
+
+    # Canonical order: single-letter extensions first, then the others.
+    set exts {}
+    foreach ext [split "iemafdqlcbkjtpvnh" ""] {
+        if {[lsearch -exact $base $ext] >= 0} {
+            lappend exts $ext
+        }
+    }
+    foreach ext [lsort $base] {
+        if {[lsearch -exact $exts $ext] < 0} {
+            lappend exts $ext
+        }
+    }
+    return [concat $exts [lsort $multi]]
+}
+
+proc check_target_arc64_64 { } {
+    return [check_target_arc "__ARC64_ARCH64__"]
+}
+
+proc check_target_arc64_32 { } {
+    return [check_target_arc "__ARC64_ARCH32__"]
+}
+
+proc check_target_archs { } {
+    return [check_target_arc "__ARCHS__"]
+}
+
+proc check_target_arcem { } {
+    return [check_target_arc "__ARCEM__"]
+}
+
+proc check_target_arc700 { } {
+    return [check_target_arc "__ARC700__"]
+}
+
+proc check_target_arc6xx { } {
+    if { [check_target_arc "__ARC600__"]
+         || [check_target_arc "__ARC601__"] } {
+        return 1
+    }
+    return 0
+}
+
+proc check_target_quarkse_em { } {
+    return [check_target_arc "__ARC_FPX_QUARK__"]
+}
+
+proc check_target_quarkse2_em { } {
+    return [check_target_arc "__ARC_FPU_QUARK2__"]
+}
+
+proc check_target_arc600 { } {
+    return [check_target_arc "__ARC600__"]
+}
+
+proc check_target_arc601 { } {
+    return [check_target_arc "__ARC601__"]
+}
+
+# Return a free TCP port. The kernel picks it: listen on port 0, read the
+# assigned port and close the socket again. There is a small window between
+# closing the socket and the server binding the port.
+proc arc_get_free_port {} {
+    set sock [socket -server {apply {{args} {}}} 0]
+    set port [lindex [fconfigure $sock -sockname] 2]
+    close $sock
+    return $port
+}
+
+# Wait (up to 20 s) until a GDB server listens on PORTNUM. Otherwise the
+# first "target remote" races with the server start-up and triggers a needless
+# reboot.  Do not probe by connecting: the servers accept one client only.
+proc arc_wait_for_port { portnum } {
+    for {set i 0} {$i < 200} {incr i} {
+        if {![catch {exec sh -c "ss -ltn | grep -q ':$portnum '"}]} {
+            return 1
+        }
+        after 100
+    }
+    verbose "nothing listens on port $portnum" 0
+    return 0
+}

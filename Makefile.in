@@ -894,10 +894,20 @@ DEJAGNU_BOARD := $(DEJAGNU_BOARD_NAME)
 else
 DEJAGNU_BOARD := $(DEJAGNU_BOARD_NAME)/$(strip $(DEJAGNU_BOARD_MULTILIB))
 endif
+# The GDB testsuite runs the simulator as a GDB server (gdb-nsim or gdb-qemu).
+DEJAGNU_GDB_BOARD_NAME ?= gdb-$(WITH_SIM)
+ifeq ($(strip $(DEJAGNU_BOARD_MULTILIB)),)
+DEJAGNU_GDB_BOARD := $(DEJAGNU_GDB_BOARD_NAME)
+else
+DEJAGNU_GDB_BOARD := $(DEJAGNU_GDB_BOARD_NAME)/$(strip $(DEJAGNU_BOARD_MULTILIB))
+endif
 DEJAGNU_DEPENDENCIES := stamps/build-dejagnu
 
+# Without --enable-qemu a prebuilt QEMU is taken from PATH.
 ifeq ($(WITH_SIM),qemu)
+ifeq ($(ENABLE_QEMU),--enable-qemu)
 DEJAGNU_DEPENDENCIES += stamps/build-qemu
+endif
 else ifeq ($(WITH_SIM),nsim)
 else
 $(error Unsupported simulator!)
@@ -941,6 +951,7 @@ else ifeq ($(FAMILY),riscv)
 			-Wl,-defsym=__flash_size=32M \
 			-Wl,-defsym=__ram=0x82000000 \
 			-Wl,-defsym=__ram_size=32M
+		export DEJAGNU_LDSCRIPT = -T picolibcpp.ld
 	else
 		$(error Unsupported libc!)
 	endif
@@ -1055,7 +1066,7 @@ stamps/check-binutils-baremetal: stamps/build-gcc-stage2-baremetal $(DEJAGNU_DEP
 
 stamps/check-gdb-baremetal: export PATH := $(DEJAGNU_PATH)
 stamps/check-gdb-baremetal: stamps/build-gcc-stage2-baremetal stamps/build-gdb-baremetal $(DEJAGNU_DEPENDENCIES)
-	$(MAKE) -C build-gdb-baremetal check-gdb "RUNTESTFLAGS=$(RUNTESTFLAGS) --target_board='$(DEJAGNU_BOARD)'" || true
+	$(MAKE) -C build-gdb-baremetal check-gdb "RUNTESTFLAGS=$(RUNTESTFLAGS) --target_board='$(DEJAGNU_GDB_BOARD)'" || true
 	mkdir -p $(dir $@) && touch $@
 
 stamps/check-newlib-baremetal: export PATH := $(DEJAGNU_PATH)

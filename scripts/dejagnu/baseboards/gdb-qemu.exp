@@ -1,0 +1,25 @@
+# Board for running the GDB testsuite with QEMU (system mode) as a GDB server,
+# for ARC and RISC-V targets.  The QEMU executable and CPU are derived
+# from the multilib flags (board variant, e.g. gdb-qemu/-mcpu=hs5x) by
+# qemu_create_flags.
+#
+# Usage:
+#   runtest --tool gdb --target_board=gdb-qemu[/<multilib flags>]
+#
+# See gdb-common.exp and qemu-extra.exp for the environment variables.
+
+search_and_load_file "library file" "gdb-common.exp" ${boards_dir}
+search_and_load_file "library file" "qemu-extra.exp" ${boards_dir}
+
+# QEMU gdbstub serves one connection only and QEMU exits on "kill", so
+# start a fresh QEMU every time a program is going to be downloaded.
+if {$tool == "gdb"} {
+    catch {rename qemu_orig_gdb_target_monitor ""}
+    rename gdb_target_monitor qemu_orig_gdb_target_monitor
+    proc gdb_target_monitor { exec_file } {
+        qemu_open $::qemu_port
+        return [qemu_orig_gdb_target_monitor $exec_file]
+    }
+}
+
+qemu_setup_board

@@ -61,7 +61,8 @@ autoconf
 
 The `check-*` targets build the toolchain pieces they need, then run the
 testsuite on the simulator chosen with `--with-sim=nsim|qemu` (default `nsim`).
-Selecting `qemu` also builds QEMU. DejaGnu is built automatically.
+With `--enable-qemu` QEMU is built for testing, otherwise `qemu-system-*` is
+taken from `PATH` (as `nsimdrv` for nSIM). DejaGnu is built automatically.
 
 - A failing testsuite does not make the target fail. The target is recorded as
   done in `stamps/`, so a repeat run does nothing until you remove the stamp
