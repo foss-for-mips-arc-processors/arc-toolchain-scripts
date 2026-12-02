@@ -37,52 +37,40 @@ import sys
 
 logging.basicConfig(format="%(levelname)s: %(message)s", level=logging.ERROR)
 
-NSIM_EXT_ALLOWED = [
-    "i",
-    "m",
-    "a",
-    "f",
-    "d",
-    "c",
-    "e",
-    "h",
-    "v",
-    "zfh",
-    "zfhmin",
-    "zhinx",
-    "zhinxmin",
-    "zfinx",
-    "zdinx",
-    "zfa",
-    "zicsr",
-    "zifencei",
-    "zicond",
-    "zihintpause",
-    "zba",
-    "zbb",
-    "zbc",
-    "zbs",
-    "zca",
-    "zcb",
-    "zcf",
-    "zcd",
-    "zcmp",
-    "zcmt",
-    "zicbom",
-    "zicboz",
-    "zicbop",
-    "zvl32b",
-    "zvl64b",
-    "zvl128b",
-    "zvl256b",
-    "zvl512b",
-    "zvl1024b",
-    "zve32x",
-    "zve32f",
-    "zve64x",
-    "zve64f",
-    "zve64d",
-]
+NSIM_EXT_ALLOWED = frozenset({
+    "i", "m", "a", "f", "d", "c", "e", "h", "s", "u", "v",
+    "g", "gcb", "zb", "zc", "zvl", "zve", "zkn", "zks", "zk",
+    "zvkn", "zvknc", "zvkng", "zvks", "zvksc", "zvksg",
+    "allcrypto", "allcryptov", "all",
+    "zfh", "zfhmin", "zhinx", "zhinxmin", "zfinx", "zdinx", "zfa", "zfbfmin",
+    "zicsr", "zifencei", "zicond", "zihintntl", "zihintpause", "zicntr",
+    "zimop", "zcmop",
+    "zba", "zbb", "zbc", "zbs",
+    "zca", "zcb", "zcf", "zcd", "zcmp", "zcmt", "zce",
+    "zacas", "zabha",
+    "zicbom", "zicboz", "zicbop", "zic64b", "ziccamoa",
+    "zawrs", "zicfilp", "zicfiss",
+    "zbkb", "zbkc", "zbkx", "zknd", "zkne", "zknh", "zksed", "zksh", "zkr",
+    "svinval", "smepmp", "svnapot", "svpbmt", "svvptc", "svadu", "svade",
+    "svrsw60t59b",
+    "sdext", "sdtrig", "smcntrpmf", "sscofpmf", "smcdeleg", "ssccfg",
+    "zvl32b", "zvl64b", "zvl128b", "zvl256b", "zvl512b", "zvl1024b",
+    "zve32x", "zve32f", "zve64x", "zve64f", "zve64d",
+    "zvfhmin", "zvfh", "zvfbfmin", "zvfbfwma", "zvqdotq",
+    "zvbb", "zvbc", "zvkb", "zvkg", "zvkned", "zvknha", "zvknhb", "zvksed",
+    "zvksh",
+    "za64rs", "sstc", "smrnmi", "smdbltrp", "ssdbltrp", "ssnpm",
+    "sscsrind", "smcsrind",
+    "xarcvtsp", "xarcvnvi", "xarcvdmsi", "xarcviesb", "xarcvicsrswp",
+    "xarcvmnstatusip",
+    "xarcvvdsp", "xarcvvcplx", "xarcvbitrev", "xarcvvsad",
+    "xarcvmxmb", "xarcvmxmc", "xarcvmxmd", "xarcvvaddrmodes", "xarcvbitstream",
+    "xarcvudsp",
+})
+
+
+def filter_nsim_extensions(extensions):
+    return [ext.lower() for ext in extensions if ext.lower() in NSIM_EXT_ALLOWED]
 
 
 def main():
@@ -136,7 +124,7 @@ def main():
     logging.debug("parsed ISA family: %s", isa_family)
     extensions = extensions_from_arch_string(readelf_arch_string)
     logging.debug("parsed extensions: %s", str(extensions))
-    extensions = list(filter(lambda ext: ext in NSIM_EXT_ALLOWED, extensions))
+    extensions = filter_nsim_extensions(extensions)
     logging.debug("filtered extensions for nSIM: %s", str(extensions))
 
     # Prepare command line for running nSIM. Note that we use enable_exceptions=1
