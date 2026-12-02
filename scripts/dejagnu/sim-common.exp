@@ -1,0 +1,58 @@
+# Common part of the sim-nsim and sim-qemu boards: like sim-general, but the
+# simulator is called directly (no scripts/wrapper) with options derived from
+# the multilib flags of the board, as for the gdb-nsim and gdb-qemu boards.
+#
+# Environment:
+#   DEJAGNU_CFLAGS, DEJAGNU_LDFLAGS, DEJAGNU_LDSCRIPT
+#                      Extra compile and link flags and a linker script option
+#                      (set by the Makefile per target and libc).
+#   DEJAGNU_NEEDS_STATUS_WRAPPER
+#                      If set, link the GCC status wrapper so execute tests
+#                      read *** EXIT code from output.
+
+# Load the generic configuration for this board. This will define a basic
+# set of routines used to communicate with the board.
+load_generic_config "sim"
+
+# basic-sim.exp is a basic description for the standard Cygnus simulator.
+load_base_board_description "basic-sim"
+
+search_and_load_file "library file" "arc-common.exp" ${boards_dir}
+
+# Multilib flags come with the board variant (e.g. sim-qemu/-mcpu=hs5x).
+process_multilib_options ""
+
+set xcflags ""
+if {[info exists ::env(DEJAGNU_CFLAGS)]} {
+    set xcflags $env(DEJAGNU_CFLAGS)
+}
+
+set xldflags ""
+if {[info exists ::env(DEJAGNU_LDFLAGS)]} {
+    set xldflags $env(DEJAGNU_LDFLAGS)
+}
+
+set_board_info cflags	"[libgloss_include_flags] $xcflags [newlib_include_flags]"
+set_board_info ldflags	"[libgloss_link_flags] $xldflags [newlib_link_flags]"
+
+if {[info exists env(DEJAGNU_LDSCRIPT)]} {
+    set_board_info ldscript $env(DEJAGNU_LDSCRIPT)
+}
+
+# And, it can't do arguments, and doesn't have real signals.
+set_board_info noargs 1
+set_board_info gdb,nosignals 1
+set_board_info sim_time_limit 300
+
+# skip gdb.reverse
+set_board_info gdb,can_reverse 0
+set_board_info gdb,use_precord 0
+
+# Setup the timeout
+set_board_info gcc,timeout 600
+
+if {[info exists ::env(DEJAGNU_NEEDS_STATUS_WRAPPER)]
+    && $::env(DEJAGNU_NEEDS_STATUS_WRAPPER) ne ""
+    && $::env(DEJAGNU_NEEDS_STATUS_WRAPPER) ne "0"} {
+    set_board_info needs_status_wrapper 1
+}

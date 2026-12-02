@@ -73,11 +73,17 @@ taken from `PATH` (as `nsimdrv` for nSIM). DejaGnu is built automatically.
   then print the counts. `report` covers gcc, binutils, gdb and the configured libc.
   `report-filtered` covers gcc, binutils and, for `newlib`, newlib.
 - Pass extra DejaGnu arguments with `make check-gcc-baremetal RUNTESTFLAGS="dg.exp=<test>.c"`.
-  The board is `DEJAGNU_BOARD_NAME` (default `general-sim`). The optional
+  The board is `DEJAGNU_BOARD_NAME` (default `sim-general`). The optional
   `DEJAGNU_BOARD_MULTILIB` is appended as `/<value>` to form the
   `--target_board=` value, for example
   `make check-gcc-baremetal DEJAGNU_BOARD_MULTILIB=-march=rv32imac/-mabi=ilp32`
-  runs on `general-sim/-march=rv32imac/-mabi=ilp32`. Flags are separated by `/`.
+  runs on `sim-general/-march=rv32imac/-mabi=ilp32`. Flags are separated by `/`.
+- `sim-general` runs programs through `scripts/wrapper/<sim>/<triplet>-run`, which
+  selects the simulator options from the ELF file. Alternatively,
+  `DEJAGNU_BOARD_NAME=sim-nsim` or `sim-qemu` (with the matching `WITH_SIM`)
+  calls the simulator directly with options derived from the multilib flags,
+  the same way as the `gdb-nsim` and `gdb-qemu` boards of `check-gdb-baremetal`, for example
+  `make check-gcc-baremetal WITH_SIM=qemu DEJAGNU_BOARD_NAME=sim-qemu DEJAGNU_BOARD_MULTILIB=-mcpu=hs5x`.
 
 For example, this is how I am going to test HS5x from a multilib ARCv3 toolchain:
 

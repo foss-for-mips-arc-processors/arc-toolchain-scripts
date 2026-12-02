@@ -1,4 +1,5 @@
-# Helpers to run nSIM as a GDB server for the gdb-nsim board.
+# Helpers to run nSIM as a GDB server for the gdb-nsim board and to run
+# programs directly for the sim-nsim board.
 #
 # Environment:
 #   DEJAGNU_NSIM_EXE      nSIM executable (default nsimdrv from PATH)
@@ -49,14 +50,17 @@ proc nsim_open { portnum } {
     arc_wait_for_port $portnum
 }
 
+proc nsim_exe {} {
+    if {[info exists ::env(DEJAGNU_NSIM_EXE)]} {
+        return $::env(DEJAGNU_NSIM_EXE)
+    }
+    return nsimdrv
+}
+
 # Set up the board: nSIM executable and options, a free port, and start nSIM.
 proc nsim_setup_board {} {
-    if {[info exists ::env(DEJAGNU_NSIM_EXE)]} {
-        set_board_info nsim_exe $::env(DEJAGNU_NSIM_EXE)
-    } else {
-        set_board_info nsim_exe nsimdrv
-    }
-    set_board_info nsim_flags [join [nsim_create_flags]]
+    set_board_info nsim_exe [nsim_exe]
+    set_board_info nsim_flags [join [nsim_create_flags gdb]]
     nsim_open [arc_get_free_port]
 }
 
@@ -198,15 +202,26 @@ proc nsim_riscv_flags {} {
                 -p enable_exceptions=1]
 }
 
-# Return nSIM options for the target selected by the multilib flags.
-proc nsim_create_flags {} {
+# Return nSIM options for the target selected by the multilib flags.  MODE is
+# "gdb" for a GDB server (gdb-nsim) or "run" for running a program directly
+# (sim-nsim).
+proc nsim_create_flags { {mode gdb} } {
     if {[check_target_arcv]} {
         set nsim_flags [nsim_riscv_flags]
     } else {
         set nsim_flags [nsim_arc_flags]
+        if {$mode == "run"} {
+            # The same as scripts/wrapper/nsim/arc-elf32-run.
+            lappend nsim_flags \
+                -on nsim_isa_enable_timer_0 \
+                -on nsim_isa_enable_timer_1 \
+                -on enable_exceptions
+        }
     }
 
-    lappend nsim_flags -on nsim_fast -gdb -reconnect
+    if {$mode == "gdb"} {
+        lappend nsim_flags -on nsim_fast -gdb -reconnect
+    }
 
     if {[info exists ::env(DEJAGNU_NSIM_OPTIONS)]} {
         lappend nsim_flags {*}$::env(DEJAGNU_NSIM_OPTIONS)

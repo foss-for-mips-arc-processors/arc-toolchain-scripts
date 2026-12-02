@@ -885,7 +885,7 @@ stamps/build-dejagnu: $(DEJAGNU_SRCDIR)
 export DEJAGNU = $(srcdir)/scripts/dejagnu/site.exp
 
 DEJAGNU_PATH := $(srcdir)/scripts/wrapper/$(WITH_SIM):$(INSTALL_DIR)/bin:$(PATH)
-DEJAGNU_BOARD_NAME ?= general-sim
+DEJAGNU_BOARD_NAME ?= sim-general
 # Optional multilib flags appended to the board name as /FLAG/FLAG...
 # (e.g. -march=rv32imac/-mabi=ilp32) to form a --target_board= value.
 DEJAGNU_BOARD_MULTILIB ?=
@@ -936,6 +936,7 @@ else ifeq ($(FAMILY),riscv)
 		export DEJAGNU_LDFLAGS = \
 			-specs=semihost.specs \
 			-specs=arcv.specs \
+			--crt0=no-csr \
 			-Wl,-defsym=txtmem_addr=0x80000000 \
 			-Wl,-defsym=txtmem_len=32M \
 			-Wl,-defsym=datamem_addr=0x82000000 \
@@ -957,6 +958,14 @@ else ifeq ($(FAMILY),riscv)
 	endif
 else
 $(error Unsupported target CPU!)
+endif
+
+# Newlib for ARC does not return exit code through
+# semihosting interface. The status wrapper is required.
+ifeq ($(LIBC),newlib)
+ifeq ($(FAMILY),arc)
+export DEJAGNU_NEEDS_STATUS_WRAPPER := 1
+endif
 endif
 
 .PHONY: \

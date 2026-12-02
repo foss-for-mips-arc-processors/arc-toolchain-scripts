@@ -1,6 +1,7 @@
-# Helpers to run QEMU (system mode) as a GDB server for the gdb-qemu board.
-# QEMU accepts one GDB connection and exits when GDB kills the program, so
-# the board starts a fresh QEMU before every download.
+# Helpers to run QEMU (system mode) as a GDB server for the gdb-qemu board
+# and to run programs directly for the sim-qemu board.  As a GDB server QEMU
+# accepts one GDB connection and exits when GDB kills the program, so
+# gdb-qemu starts a fresh QEMU before every download.
 #
 # Environment:
 #   DEJAGNU_QEMU_BIN      QEMU executable (default selected by the target)
@@ -86,8 +87,17 @@ proc qemu_create_flags {} {
         lappend flags {*}$::env(DEJAGNU_QEMU_OPTIONS)
     }
 
+    set ::qemu_riscv $riscv
     set ::qemu_bin $bin
     set ::qemu_flags [join $flags]
+}
+
+# Return the QEMU options that load and start PROG (sim-qemu board).
+proc qemu_load_options { prog } {
+    if {$::qemu_riscv} {
+        return "-device loader,file=$prog,cpu-num=0"
+    }
+    return "-kernel $prog"
 }
 
 # Stop the running QEMU (if any).

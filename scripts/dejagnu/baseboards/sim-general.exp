@@ -56,3 +56,9 @@ set_board_info gdb,use_precord 0
 
 # Setup the timeout
 set_board_info gcc,timeout 600
+
+if {[info exists ::env(DEJAGNU_NEEDS_STATUS_WRAPPER)]
+    && $::env(DEJAGNU_NEEDS_STATUS_WRAPPER) ne ""
+    && $::env(DEJAGNU_NEEDS_STATUS_WRAPPER) ne "0"} {
+    set_board_info needs_status_wrapper 1
+}

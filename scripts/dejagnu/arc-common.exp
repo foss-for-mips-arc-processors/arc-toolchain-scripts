@@ -19,11 +19,11 @@ proc arc_target_defines { } {
         return ""
     }
 
-    regexp "/.* " $compiler compiler
-    set compiler [string trimright $compiler " "]
     verbose "compiler is $compiler"
 
-    if { [which $compiler] == 0 } {
+    # Keep the options of the compiler command (e.g. -B<dir> of the GCC
+    # testsuite): the build-tree xgcc cannot find cc1 without them.
+    if { [which [lindex $compiler 0]] == 0 } {
         return ""
     }
 

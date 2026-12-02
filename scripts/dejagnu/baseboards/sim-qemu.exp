@@ -1,0 +1,32 @@
+# Board for running programs directly on QEMU (system mode), for ARC and
+# RISC-V (ARC-V) targets.  The QEMU executable and CPU are derived from the
+# multilib flags (board variant, e.g. sim-qemu/-mcpu=hs5x) by
+# qemu_create_flags, not from the ELF file as scripts/wrapper/qemu does.
+#
+# Usage:
+#   runtest --target_board=sim-qemu[/<multilib flags>]
+#
+# See sim-common.exp and qemu-extra.exp for the environment variables.
+
+search_and_load_file "library file" "sim-common.exp" ${boards_dir}
+search_and_load_file "library file" "qemu-extra.exp" ${boards_dir}
+
+qemu_create_flags
+
+set_board_info sim $::qemu_bin
+
+# QEMU takes the program as an option value (-kernel or -device loader), so
+# the sim_spawn of config/sim.exp, which appends the command line to the
+# simulator options, does not fit.
+proc sim_spawn { dest cmdline args } {
+    if {![isremote host] && [which $::qemu_bin] == 0} {
+        verbose -log "Simulator $::qemu_bin missing." 3
+        return -1
+    }
+
+    set prog [lindex $cmdline 0]
+    set rest [lrange $cmdline 1 end]
+    set load [qemu_load_options $prog]
+
+    return [eval remote_spawn host \{ $::qemu_bin $::qemu_flags $load $rest \} $args]
+}
