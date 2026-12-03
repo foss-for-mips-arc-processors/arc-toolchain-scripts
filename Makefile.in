@@ -456,7 +456,7 @@ CONFIGURE_GCC_CHECKING := @gcc_checking@
 #
 # --with-picolibc build GCC with specs parts baked specifically for Picolibc.
 ifeq ($(LIBC),picolibc)
-CONFIGURE_GCC_LIBC += --enable-initfini-array --enable-stdio=pure --with-picolibc
+CONFIGURE_GCC_LIBC += --enable-initfini-array --enable-cstdio=stdio_pure --with-picolibc
 endif
 
 CONFIGURE_GCC_COMMON := \
