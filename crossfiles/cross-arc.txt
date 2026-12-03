@@ -1,6 +1,6 @@
 [binaries]
-c = ['arc-elf32-gcc', '-nostdlib', '-mno-sdata', '-fno-delayed-branch']
-cpp = ['arc-elf32-g++', '-nostdlib', '-mno-sdata', '-fno-delayed-branch']
+c = ['arc-elf32-gcc', '-nostdlib', '-mno-sdata']
+cpp = ['arc-elf32-g++', '-nostdlib', '-mno-sdata']
 ar = 'arc-elf32-ar'
 as = 'arc-elf32-as'
 nm = 'arc-elf32-nm'
