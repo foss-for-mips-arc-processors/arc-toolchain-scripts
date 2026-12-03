@@ -6,6 +6,9 @@ the first argument, selects the matching nSIM ISA options, and execs nsimdrv
 with all of the arguments passed through.
 
 Set NSIM_RUN_DRY=1 to print the nsimdrv command line instead of running it.
+
+When invoked as arceb-elf32-run / arceb-gf-elf-run, or for a big-endian ELF,
+passes -p nsim_isa_big_endian=1.
 """
 
 import os
@@ -187,14 +190,19 @@ nsim_opts = {
     ]
 }
 
+NSIM_BIG_ENDIAN_OPT = "-p nsim_isa_big_endian=1"
 
-def get_nsim_opts(cpu_name):
+
+def get_nsim_opts(cpu_name, big_endian=False):
     if cpu_name not in nsim_opts:
         raise RuntimeError("unsupported CPU %r for nSIM" % cpu_name)
-    return " ".join(nsim_opts[cpu_name])
+    opts = list(nsim_opts[cpu_name])
+    if big_endian:
+        opts.append(NSIM_BIG_ENDIAN_OPT)
+    return " ".join(opts)
 
 
-def get_arc_cpu_name(path):
+def get_arc_cpu_name_and_endian(path):
     try:
         f = open(path, "rb")
     except OSError as e:
@@ -210,6 +218,7 @@ def get_arc_cpu_name(path):
         if not sec:
             raise RuntimeError(".ARC.attributes section not found")
         data = sec.data()
+        elf_big_endian = not elffile.little_endian
 
     for i, b in enumerate(data):
         if b == 0x07:  # Tag_ARC_CPU_name
@@ -217,9 +226,15 @@ def get_arc_cpu_name(path):
             j = i + 1
             while j < len(data) and data[j] != 0:
                 j += 1
-            return data[i + 1:j].decode()
+            return data[i + 1 : j].decode(), elf_big_endian
 
     raise RuntimeError("CPU name not found")
+
+
+def want_big_endian(argv0, elf_big_endian):
+    if "arceb" in os.path.basename(argv0):
+        return True
+    return elf_big_endian
 
 
 def main(argv):
@@ -228,8 +243,8 @@ def main(argv):
         return 1
 
     try:
-        cpu_name = get_arc_cpu_name(argv[1])
-        opts = get_nsim_opts(cpu_name)
+        cpu_name, elf_big_endian = get_arc_cpu_name_and_endian(argv[1])
+        opts = get_nsim_opts(cpu_name, want_big_endian(argv[0], elf_big_endian))
     except RuntimeError as e:
         sys.stderr.write("%s: %s\n" % (os.path.basename(argv[0]), e))
         return 1
