@@ -1,9 +1,18 @@
 #!/usr/bin/env python3
 """Run an ARC ELF file on nSIM.
 
-Detects the ARC CPU from the .ARC.attributes section of the ELF file given as
-the first argument, selects the matching nSIM ISA options, and execs nsimdrv
-with all of the arguments passed through.
+Selects the nSIM ISA options from the .ARC.attributes section of the ELF file
+given as the first argument, and execs nsimdrv with all of the arguments
+passed through.
+
+ARCv3 (HS5x, HS6x) options are selected by Tag_ARC_CPU_name.
+
+For ARC Classic Tag_ARC_CPU_name does not identify the -mcpu value: it is
+"arcem" for all ARC EM CPUs, "archs" for all ARC HS CPUs and "arc600" for
+ARC601 too. gas records in Tag_ARC_ISA_config and Tag_ARC_ISA_mpy_option only
+some of the extensions the code uses; e.g. atomics, MUL64 and the FPU control
+registers are not recorded. So a superset of the -mcpu configurations of the
+base CPU (Tag_ARC_CPU_base) is simulated. QuarkSE EM is not supported.
 
 Set NSIM_RUN_DRY=1 to print the nsimdrv command line instead of running it.
 
@@ -35,93 +44,8 @@ NSIM_COMMON_OPTS = [
     "-on", "nsim_emt",
 ]
 
+# ARCv3 options by Tag_ARC_CPU_name.
 nsim_opts = {
-    "arc600": [
-        "-p nsim_isa_family=a600",
-        "-p nsim_isa_core=6",
-        "-on nsim_isa_sat",
-        "-p nsim_isa_bitscan_option=0"
-    ],
-    "arc700": [
-        "-p nsim_isa_family=a700",
-        "-on nsim_isa_sat",
-        "-on nsim_isa_mpy32"
-    ],
-    "arcem": [
-        "-p nsim_isa_family=av2em",
-        "-p nsim_isa_core=3",
-        "-on nsim_isa_sat",
-        "-p nsim_isa_code_density_option=2",
-        "-p nsim_isa_mpy_option=2",
-        "-p nsim_isa_bitscan_option=0"
-    ],
-    "archs": [
-        "-p nsim_isa_family=av2hs",
-        "-p nsim_isa_core=3",
-        "-on nsim_isa_sat",
-        "-p nsim_isa_atomic_option=1",
-        "-p nsim_isa_code_density_option=2",
-        "-p nsim_isa_div_rem_option=2",
-        "-p nsim_isa_ll64_option=1",
-        "-p nsim_isa_mpy_option=2"
-    ],
-    "em": [
-        "-p nsim_isa_family=av2em",
-        "-p nsim_isa_core=3",
-        "-on nsim_isa_sat",
-        "-p nsim_isa_shift_option=0",
-        "-p nsim_isa_bitscan_option=0"
-    ],
-    "em4_fpuda": [
-        "-p nsim_isa_family=av2em",
-        "-p nsim_isa_core=3",
-        "-on nsim_isa_sat",
-        "-p nsim_isa_code_density_option=2",
-        "-p nsim_isa_div_rem_option=2",
-        "-p nsim_isa_fpuda_option=1",
-        "-p nsim_isa_fpus_option=1",
-        "-p nsim_isa_mpy_option=2"
-    ],
-    "hs": [
-        "-p nsim_isa_family=av2hs",
-        "-p nsim_isa_core=3",
-        "-on nsim_isa_sat",
-        "-p nsim_isa_atomic_option=1",
-        "-p nsim_isa_code_density_option=2"
-    ],
-    "hs34": [
-        "-p nsim_isa_family=av2hs",
-        "-p nsim_isa_core=3",
-        "-on nsim_isa_sat",
-        "-p nsim_isa_atomic_option=1",
-        "-p nsim_isa_code_density_option=2",
-        "-p nsim_isa_mpy_option=2"
-    ],
-    "hs38_linux": [
-        "-p nsim_isa_family=av2hs",
-        "-p nsim_isa_core=3",
-        "-on nsim_isa_sat",
-        "-p nsim_isa_atomic_option=1",
-        "-p nsim_isa_code_density_option=2",
-        "-p nsim_isa_div_rem_option=2",
-        "-p nsim_isa_fpud_option=1",
-        "-p nsim_isa_fpud_div_option=1",
-        "-p nsim_isa_fpus_option=1",
-        "-p nsim_isa_fpus_div_option=1",
-        "-p nsim_isa_fpu_mac_option=1",
-        "-p nsim_isa_ll64_option=1",
-        "-p nsim_isa_mpy_option=9"
-    ],
-    "hs4xd": [
-        "-p nsim_isa_family=av2hs",
-        "-p nsim_isa_core=3",
-        "-on nsim_isa_sat",
-        "-p nsim_isa_atomic_option=1",
-        "-p nsim_isa_code_density_option=2",
-        "-p nsim_isa_div_rem_option=2",
-        "-p nsim_isa_ll64_option=1",
-        "-p nsim_isa_mpy_option=9"
-    ],
     "hs58": [
         "-p nsim_isa_family=av3hs",
         "-p nsim_isa_pc_size=32",
@@ -190,19 +114,154 @@ nsim_opts = {
     ]
 }
 
+# Tag_ARC_CPU_base values (include/elf/arc.h).
+TAG_CPU_ARC6XX = 1
+TAG_CPU_ARC7XX = 2
+TAG_CPU_ARCEM = 3
+TAG_CPU_ARCHS = 4
+
+# ARC Classic options by Tag_ARC_CPU_base: supersets of the -mcpu
+# configurations of GCC.
+arc_classic_opts = {
+    # arc600*, arc601*. ARC601 objects are marked as ARC600.
+    TAG_CPU_ARC6XX: [
+        "-p nsim_isa_family=a600",
+        "-p nsim_isa_core=6",
+        "-on nsim_isa_sat",
+        "-p nsim_isa_shift_option=2",
+        "-p nsim_isa_bitscan_option=1",
+        "-p nsim_isa_swap_option=1",
+        "-p nsim_isa_mult32=1",
+        "-p nsim_isa_mul32x16=1"
+    ],
+    # arc700, nps400 (without the NPS400 extensions).
+    TAG_CPU_ARC7XX: [
+        "-p nsim_isa_family=a700",
+        "-on nsim_isa_sat",
+        "-p nsim_isa_shift_option=2",
+        "-p nsim_isa_bitscan_option=1",
+        "-p nsim_isa_swap_option=1",
+        "-on nsim_isa_mpy32",
+        "-p nsim_isa_atomic_option=1"
+    ],
+    # em, em_mini, arcem, em4*. The FPU options are for em4_fpus and
+    # em4_fpuda.
+    TAG_CPU_ARCEM: [
+        "-p nsim_isa_family=av2em",
+        "-p nsim_isa_core=3",
+        "-on nsim_isa_sat",
+        "-p nsim_isa_shift_option=3",
+        "-p nsim_isa_bitscan_option=1",
+        "-p nsim_isa_swap_option=1",
+        "-p nsim_isa_code_density_option=2",
+        "-p nsim_isa_div_rem_option=2",
+        "-p nsim_isa_mpy_option=6",
+        "-p nsim_isa_fpus_option=1",
+        "-p nsim_isa_fpus_div_option=1",
+        "-p nsim_isa_fpuda_option=1",
+        "-p nsim_isa_fpu_mac_option=1"
+    ],
+    # hs, archs, hs34, hs38*, hs4x*. The FPU options are for hs38_linux.
+    TAG_CPU_ARCHS: [
+        "-p nsim_isa_family=av2hs",
+        "-p nsim_isa_core=3",
+        "-on nsim_isa_sat",
+        "-p nsim_isa_shift_option=3",
+        "-p nsim_isa_bitscan_option=1",
+        "-p nsim_isa_swap_option=1",
+        "-p nsim_isa_code_density_option=2",
+        "-p nsim_isa_div_rem_option=2",
+        "-p nsim_isa_mpy_option=9",
+        "-p nsim_isa_atomic_option=1",
+        "-p nsim_isa_ll64_option=1",
+        "-p nsim_isa_fpus_option=1",
+        "-p nsim_isa_fpus_div_option=1",
+        "-p nsim_isa_fpud_option=1",
+        "-p nsim_isa_fpud_div_option=1",
+        "-p nsim_isa_fpu_mac_option=1"
+    ]
+}
+
 NSIM_BIG_ENDIAN_OPT = "-p nsim_isa_big_endian=1"
 
+# Attribute tags (include/elf/arc.h).
+TAG_FILE = 1
+TAG_ARC_CPU_BASE = 5
+TAG_ARC_CPU_NAME = 7
+TAG_ARC_ISA_CONFIG = 16
+TAG_ARC_ISA_APEX = 17
+TAG_ARC_ISA_MPY_OPTION = 18
 
-def get_nsim_opts(cpu_name, big_endian=False):
-    if cpu_name not in nsim_opts:
+
+def get_nsim_opts(attrs, big_endian=False):
+    base = attrs.get(TAG_ARC_CPU_BASE, 0)
+    cpu_name = attrs.get(TAG_ARC_CPU_NAME)
+
+    if base in arc_classic_opts:
+        opts = list(arc_classic_opts[base])
+    elif cpu_name in nsim_opts:
+        opts = list(nsim_opts[cpu_name])
+    else:
         raise RuntimeError("unsupported CPU %r for nSIM" % cpu_name)
-    opts = list(nsim_opts[cpu_name])
+
     if big_endian:
         opts.append(NSIM_BIG_ENDIAN_OPT)
     return " ".join(opts)
 
 
-def get_arc_cpu_name_and_endian(path):
+def read_uleb128(data, pos):
+    value = 0
+    shift = 0
+    while True:
+        byte = data[pos]
+        pos += 1
+        value |= (byte & 0x7f) << shift
+        shift += 7
+        if not byte & 0x80:
+            return value, pos
+
+
+def read_string(data, pos):
+    end = data.index(b"\0", pos)
+    return data[pos:end].decode(), end + 1
+
+
+def is_string_tag(tag):
+    # elfNN_arc_obj_attrs_arg_type in bfd/elfNN-arc.c.
+    if tag in (TAG_ARC_CPU_NAME, TAG_ARC_ISA_CONFIG, TAG_ARC_ISA_APEX):
+        return True
+    if tag <= TAG_ARC_ISA_MPY_OPTION:
+        return False
+    return tag & 1 != 0
+
+
+def parse_arc_attributes(data, byteorder):
+    """Return {tag: value} of the file attributes of the "ARC" vendor."""
+    if not data or data[0] != ord("A"):
+        raise RuntimeError("unknown .ARC.attributes format")
+
+    attrs = {}
+    pos = 1
+    while pos < len(data):
+        section_end = pos + int.from_bytes(data[pos:pos + 4], byteorder)
+        vendor, sub = read_string(data, pos + 4)
+        while vendor == "ARC" and sub < section_end:
+            sub_start = sub
+            tag, sub = read_uleb128(data, sub)
+            sub_end = sub_start + int.from_bytes(data[sub:sub + 4], byteorder)
+            sub += 4
+            while tag == TAG_FILE and sub < sub_end:
+                attr, sub = read_uleb128(data, sub)
+                if is_string_tag(attr):
+                    attrs[attr], sub = read_string(data, sub)
+                else:
+                    attrs[attr], sub = read_uleb128(data, sub)
+            sub = sub_end
+        pos = section_end
+    return attrs
+
+
+def get_arc_attributes_and_endian(path):
     try:
         f = open(path, "rb")
     except OSError as e:
@@ -220,15 +279,8 @@ def get_arc_cpu_name_and_endian(path):
         data = sec.data()
         elf_big_endian = not elffile.little_endian
 
-    for i, b in enumerate(data):
-        if b == 0x07:  # Tag_ARC_CPU_name
-            # Extract following null-terminated string
-            j = i + 1
-            while j < len(data) and data[j] != 0:
-                j += 1
-            return data[i + 1 : j].decode(), elf_big_endian
-
-    raise RuntimeError("CPU name not found")
+    byteorder = "big" if elf_big_endian else "little"
+    return parse_arc_attributes(data, byteorder), elf_big_endian
 
 
 def want_big_endian(argv0, elf_big_endian):
@@ -243,10 +295,10 @@ def main(argv):
         return 1
 
     try:
-        cpu_name, elf_big_endian = get_arc_cpu_name_and_endian(argv[1])
-        opts = get_nsim_opts(cpu_name, want_big_endian(argv[0], elf_big_endian))
-    except RuntimeError as e:
-        sys.stderr.write("%s: %s\n" % (os.path.basename(argv[0]), e))
+        attrs, elf_big_endian = get_arc_attributes_and_endian(argv[1])
+        opts = get_nsim_opts(attrs, want_big_endian(argv[0], elf_big_endian))
+    except (RuntimeError, IndexError, ValueError) as e:
+        sys.stderr.write("%s: %s: %s\n" % (os.path.basename(argv[0]), argv[1], e))
         return 1
 
     cmd = ["nsimdrv"] + NSIM_COMMON_OPTS + shlex.split(opts) + argv[1:]
