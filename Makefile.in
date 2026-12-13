@@ -676,23 +676,12 @@ endif
 
 ifeq ($(FAMILY),riscv)
 CONFIGURE_PICOLIBC_TARGET := -Dstrcmp-pair=true
-
-define PICOLIBC_OBSOLETE_MATH_BLOCK
-#if (__riscv_flen < 64) && !defined(__riscv_zdinx)
-#undef __OBSOLETE_MATH
-#undef __OBSOLETE_MATH_FLOAT
-#undef __OBSOLETE_MATH_DOUBLE
-#define __OBSOLETE_MATH 1
-#endif
-endef
-export PICOLIBC_OBSOLETE_MATH_BLOCK
 endif
 
 CONFIGURE_PICOLIBC_COMMON := \
 	-Dincludedir=include \
 	-Dsystem-libc=true \
 	-Dposix-console=true \
-	-Dnewlib-obsolete-math=false \
 	-Dwant-math-errno=true \
 	-Dassert-verbose=true \
 	-Ddebug=true \
@@ -746,9 +735,6 @@ stamps/build-picolibc-baremetal: $(PICOLIBC_SRCDIR) stamps/build-gcc-stage1-bare
 	meson setup $(notdir $@) $< \
 		--cross-file $(srcdir)/crossfiles/cross-$(TARGET_CPU).txt \
 		$(CONFIGURE_PICOLIBC)
-	if [ -n "$$PICOLIBC_OBSOLETE_MATH_BLOCK" ]; then \
-		echo "$$PICOLIBC_OBSOLETE_MATH_BLOCK" >> $(notdir $@)/picolibc.h; \
-	fi
 	meson compile -C $(notdir $@)
 	meson install -C $(notdir $@)
 	mkdir -p $(dir $@) && touch $@
@@ -761,9 +747,6 @@ stamps/build-picolibc-baremetal-tests: $(PICOLIBC_SRCDIR) stamps/build-gcc-stage
 		$(CONFIGURE_PICOLIBC) \
 		-Dtests=true \
 		-Dmultilib-exclude="em_mini"
-	if [ -n "$$PICOLIBC_OBSOLETE_MATH_BLOCK" ]; then \
-		echo "$$PICOLIBC_OBSOLETE_MATH_BLOCK" >> $(notdir $@)/picolibc.h; \
-	fi
 	meson compile -C $(notdir $@)
 	mkdir -p $(dir $@) && touch $@
 
@@ -773,9 +756,6 @@ stamps/build-picolibc-nano-baremetal: $(PICOLIBC_SRCDIR) stamps/build-gcc-stage2
 	meson setup $(notdir $@) $< \
 		--cross-file $(srcdir)/crossfiles/cross-$(TARGET_CPU).txt \
 		$(CONFIGURE_PICOLIBC_NANO)
-	if [ -n "$$PICOLIBC_OBSOLETE_MATH_BLOCK" ]; then \
-		echo "$$PICOLIBC_OBSOLETE_MATH_BLOCK" >> $(notdir $@)/picolibc.h; \
-	fi
 	meson compile -C $(notdir $@)
 	meson install -C $(notdir $@)
 	$(srcdir)/scripts/generate_nano_specs \
