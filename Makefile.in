@@ -453,10 +453,8 @@ CONFIGURE_GCC_CHECKING := @gcc_checking@
 #
 # --enable-stdio=pure is required only for libstdc++v3. It builds
 # a simplified C++ stdio implementation. Crosstool-NG uses this option.
-#
-# --with-picolibc build GCC with specs parts baked specifically for Picolibc.
 ifeq ($(LIBC),picolibc)
-CONFIGURE_GCC_LIBC += --enable-initfini-array --enable-cstdio=stdio_pure --with-picolibc
+CONFIGURE_GCC_LIBC += --enable-initfini-array --enable-cstdio=stdio_pure
 endif
 
 CONFIGURE_GCC_COMMON := \
