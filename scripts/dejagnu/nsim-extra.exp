@@ -2,8 +2,18 @@
 # programs directly for the sim-nsim board.
 #
 # Environment:
-#   DEJAGNU_NSIM_EXE      nSIM executable (default nsimdrv from PATH)
-#   DEJAGNU_NSIM_OPTIONS  Extra nSIM options
+#   DEJAGNU_NSIM_EXE       nSIM executable (default nsimdrv from PATH)
+#   DEJAGNU_NSIM_OPTIONS   Extra nSIM options
+#   DEJAGNU_NSIM_HOSTLINK  If set, ARC programs use hostlink (e.g. linked with
+#                          -specs=hl.specs) instead of semihosting; supported
+#                          by sim-nsim only
+
+# Return 1 if ARC programs use hostlink instead of semihosting.
+proc nsim_hostlink_p {} {
+    return [expr {[info exists ::env(DEJAGNU_NSIM_HOSTLINK)]
+                  && $::env(DEJAGNU_NSIM_HOSTLINK) ne ""
+                  && $::env(DEJAGNU_NSIM_HOSTLINK) ne "0"}]
+}
 
 # Close the connection to nSIM, which should then die.
 proc nsim_close {} {
@@ -168,7 +178,17 @@ proc nsim_arc_flags {} {
         }
     }
 
-    lappend nsim_flags -on nsim_emt
+    if {[check_target_arc "__BIG_ENDIAN__"]} {
+        lappend nsim_flags -p nsim_isa_big_endian=1
+    }
+
+    # nSIM enables hostlink by itself; programs using it hang if the
+    # semihosting traps (EMT) are enabled.
+    if {[nsim_hostlink_p]} {
+        lappend nsim_flags -p nsim_emt=0
+    } else {
+        lappend nsim_flags -on nsim_emt
+    }
 
     return $nsim_flags
 }
@@ -205,6 +225,10 @@ proc nsim_riscv_flags {} {
         if {[lsearch -exact $allowed $ext] >= 0} {
             lappend exts $ext
         }
+    }
+    # Startup code accesses CSRs even when -march does not include Zicsr.
+    if {[lsearch -exact $exts zicsr] < 0} {
+        lappend exts zicsr
     }
 
     return [list \

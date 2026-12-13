@@ -21,6 +21,11 @@ proc qemu_riscv_cpu { exts } {
     }
     append cpu ",mmu=false,pmp=false"
 
+    # Startup code accesses CSRs even when -march does not include Zicsr.
+    if {[lsearch -exact $exts zicsr] < 0} {
+        lappend exts zicsr
+    }
+
     foreach ext $exts {
         # QEMU does not list zvl extensions.
         if {![string match zvl* $ext]} {
