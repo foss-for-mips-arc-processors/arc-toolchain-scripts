@@ -1,0 +1,1053 @@
+#!/usr/bin/env python3
+
+"""Run a testsuite against an installed baremetal toolchain.
+
+DejaGnu testsuites are run out of the source tree: a site.exp is generated
+for the installed tools and runtest is called directly, without "make check".
+The boards and the global site.exp of scripts/dejagnu are used.
+
+The Picolibc tests are built with Meson from the Picolibc sources, with the
+non-nano options of Makefile.in, and run by "meson test" through the
+scripts/wrapper/{nsim,qemu}/<triplet>-run simulator wrappers.
+
+Example:
+
+  run-baremetal-tests --tool=gcc --src=src --toolchain=install \\
+      --board=sim-nsim --with-cpu=hs5x --results-dir=results -j 8
+
+Supported tools:
+
+  binutils   binutils testsuite
+  gas        gas testsuite
+  ld         ld testsuite
+  gcc        gcc testsuite (parallel with -j)
+  g++        g++ testsuite (parallel with -j)
+  libstdc++  libstdc++ testsuite (parallel with -j)
+  gdb        gdb testsuite (gdb-* boards only)
+  newlib     newlib testsuite (Newlib toolchains only)
+  picolibc   Picolibc tests (Picolibc toolchains only, parallel with -j)
+
+--src must contain the binutils, gdb, gcc, newlib and picolibc source trees,
+as the src directory of arc-toolchain-scripts does. --<name>-src (e.g.
+--gcc-src) overrides <--src>/<name>. Newlib and Picolibc toolchains are
+supported; Picolibc is detected by picolibc.h in the toolchain.
+
+The multilib flags (--with-* and --target-cflags) are passed in the
+--target_board value. They must select a multilib of the toolchain unless
+they are the compiler defaults. --target-cflags is a comma-separated list
+(e.g. -mfpu=fpud,-mwide); "no-flags", the default, means no flags.
+
+--oslib selects how test programs talk to the simulator: "semihost" (the
+default; the only choice for RISC-V) or, for ARC on nSIM only, "hostlink".
+The gdb-nsim board and the Picolibc tests do not support hostlink.
+
+--results-dir receives <tool>.sum, <tool>.log and <tool>.site.exp. For
+picolibc it receives picolibc.sum, made from the Meson test results in
+DejaGnu format, picolibc.log, the Meson test log, and picolibc.cross.txt, the
+Meson cross file.
+
+A failing test does not make the script fail; it fails only if the testsuite
+produced no .sum file.
+"""
+
+import argparse
+import configparser
+import glob
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import time
+
+SCRIPTS_DIR = os.path.dirname(os.path.realpath(__file__))
+DEJAGNU_CONFIG = os.path.join(SCRIPTS_DIR, "dejagnu", "site.exp")
+SUMMARY_SCRIPT = os.path.join(SCRIPTS_DIR, "testsuite-summary")
+WRAPPERS_DIR = os.path.join(SCRIPTS_DIR, "wrapper")
+CROSSFILES_DIR = os.path.join(os.path.dirname(SCRIPTS_DIR), "crossfiles")
+
+# Tool -> (source component in --src, testsuite directory in the component).
+# The tool name is also the DejaGnu tool name passed to runtest --tool.
+TESTSUITES = {
+    "binutils": ("binutils", "binutils/testsuite"),
+    "gas": ("binutils", "gas/testsuite"),
+    "ld": ("binutils", "ld/testsuite"),
+    "gcc": ("gcc", "gcc/testsuite"),
+    "g++": ("gcc", "gcc/testsuite"),
+    "libstdc++": ("gcc", "libstdc++-v3/testsuite"),
+    "gdb": ("gdb", "gdb/testsuite"),
+    "newlib": ("newlib", "newlib/testsuite"),
+}
+
+# Source trees, which may be given by --<name>-src.
+SOURCES = ("binutils", "gcc", "gdb", "newlib", "picolibc")
+
+BINUTILS_TESTSUITES = ("binutils", "gas", "ld")
+
+# Testsuites that support GCC_RUNTEST_PARALLELIZE_DIR (gcc/testsuite/lib/
+# gcc-defs.exp).
+PARALLEL_TESTSUITES = ("gcc", "g++", "libstdc++")
+
+SIM_BOARDS = ("sim-nsim", "sim-qemu")
+GDB_BOARDS = ("gdb-nsim", "gdb-qemu")
+
+OSLIBS = ("semihost", "hostlink")
+
+# (family, libc, oslib) -> board environment.
+BOARD_ENV = {
+    ("arc", "newlib", "semihost"): {
+        "DEJAGNU_CFLAGS": "",
+        "DEJAGNU_LDFLAGS": " ".join([
+            "-specs=nsim.specs",
+            "-Wl,-defsym=__DEFAULT_HEAP_SIZE=256M",
+            "-Wl,-defsym=__DEFAULT_STACK_SIZE=1024M",
+        ]),
+        # Semihosting does not pass the exit code to the simulator.
+        "DEJAGNU_NEEDS_STATUS_WRAPPER": "1",
+    },
+    ("arc", "newlib", "hostlink"): {
+        "DEJAGNU_CFLAGS": "",
+        "DEJAGNU_LDFLAGS": " ".join([
+            "-specs=hl.specs",
+            "-Wl,-defsym=__DEFAULT_HEAP_SIZE=256M",
+            "-Wl,-defsym=__DEFAULT_STACK_SIZE=1024M",
+        ]),
+        "DEJAGNU_NSIM_HOSTLINK": "1",
+    },
+    ("arc", "picolibc", "semihost"): {
+        "DEJAGNU_CFLAGS": "",
+        "DEJAGNU_LDFLAGS": " ".join([
+            "-specs=picolibcpp.specs",
+            "--crt0=semihost",
+            "--oslib=semihost",
+            "-Wl,--no-warn-rwx-segments",
+        ]),
+    },
+    ("arc", "picolibc", "hostlink"): {
+        "DEJAGNU_CFLAGS": "",
+        "DEJAGNU_LDFLAGS": " ".join([
+            "-specs=picolibcpp.specs",
+            "--crt0=hl",
+            "--oslib=hl",
+            "-Wl,--no-warn-rwx-segments",
+        ]),
+        "DEJAGNU_NSIM_HOSTLINK": "1",
+    },
+    ("riscv", "newlib", "semihost"): {
+        "DEJAGNU_CFLAGS": "",
+        "DEJAGNU_LDFLAGS": " ".join([
+            "-specs=semihost.specs",
+            "-specs=arcv.specs",
+            "--crt0=no-csr",
+            "-Wl,-defsym=txtmem_addr=0x80000000",
+            "-Wl,-defsym=txtmem_len=32M",
+            "-Wl,-defsym=datamem_addr=0x82000000",
+            "-Wl,-defsym=datamem_len=32M",
+        ]),
+        "DEJAGNU_LDSCRIPT": "-T arcv.ld",
+    },
+    ("riscv", "picolibc", "semihost"): {
+        "DEJAGNU_CFLAGS": "",
+        "DEJAGNU_LDFLAGS": " ".join([
+            "-specs=picolibcpp.specs",
+            "--crt0=semihost",
+            "--oslib=semihost",
+            "-Wl,-defsym=__flash=0x80000000",
+            "-Wl,-defsym=__flash_size=32M",
+            "-Wl,-defsym=__ram=0x82000000",
+            "-Wl,-defsym=__ram_size=32M",
+        ]),
+        "DEJAGNU_LDSCRIPT": "-T picolibcpp.ld",
+    },
+}
+
+# Board variables that must not leak from the caller's environment.
+BOARD_ENV_VARS = (
+    "DEJAGNU_CFLAGS",
+    "DEJAGNU_LDFLAGS",
+    "DEJAGNU_LDSCRIPT",
+    "DEJAGNU_NEEDS_STATUS_WRAPPER",
+    "DEJAGNU_NSIM_HOSTLINK",
+)
+
+# Variable -> program name for the binutils, gas and ld testsuites. Some of
+# them have no fallback to the installed tools in config/default.exp.
+BINUTILS_PROGRAMS = (
+    ("AS", "as"),
+    ("LD", "ld"),
+    ("NM", "nm"),
+    ("ADDR2LINE", "addr2line"),
+    ("AR", "ar"),
+    ("CXXFILT", "c++filt"),
+    ("ELFEDIT", "elfedit"),
+    ("OBJCOPY", "objcopy"),
+    ("OBJDUMP", "objdump"),
+    ("RANLIB", "ranlib"),
+    ("READELF", "readelf"),
+    ("SIZE", "size"),
+    ("STRINGS", "strings"),
+    ("STRIP", "strip"),
+)
+
+# The ld testsuite also uses lowercase variables.
+LD_PROGRAMS = ("ld", "as", "nm", "objdump", "objcopy", "ar", "strip", "size")
+
+# Meson options for the Picolibc tests: CONFIGURE_PICOLIBC (the non-nano
+# variant) and CONFIGURE_PICOLIBC_COMMON of Makefile.in, which must be kept in
+# sync, without the installation directories. The multilib flags are in the
+# cross file, so only one variant is built.
+PICOLIBC_OPTIONS = [
+    "-Doptimization=2",
+    "-Dio-c99-formats=true",
+    "-Dio-long-long=true",
+    "-Dio-long-double=true",
+    "-Dio-percent-b=true",
+    "-Dprintf-percent-n=true",
+    "-Dfast-bufio=true",
+    "-Dmb-capable=true",
+    "-Dio-wchar=true",
+    "-Dfast-strcmp=true",
+    "-Dfast-memfuncs=true",
+    "-Dincludedir=include",
+    "-Dsystem-libc=true",
+    "-Dposix-console=true",
+    "-Dwant-math-errno=true",
+    "-Dassert-verbose=true",
+    "-Ddebug=true",
+    "-Dwerror=true",
+    "-Dtests=true",
+    "-Dmultilib=false",
+]
+
+# CONFIGURE_PICOLIBC_TARGET of Makefile.in.
+PICOLIBC_FAMILY_OPTIONS = {
+    "arc": ["-Dthread-local-storage=false"],
+    "riscv": ["-Dstrcmp-pair=true"],
+}
+
+# CFLAGS_FOR_TARGET and CFLAGS_FOR_TARGET_PICOLIBC of Makefile.in without -O2,
+# which is -Doptimization=2.
+PICOLIBC_CFLAGS = "-ffunction-sections -fno-common -ftls-model=local-exec"
+
+PICOLIBC_TIMEOUT_MULTIPLIER = 9
+
+# Meson test result -> DejaGnu result.
+MESON_RESULTS = {
+    "OK": "PASS",
+    "FAIL": "FAIL",
+    "TIMEOUT": "FAIL",
+    "EXPECTEDFAIL": "XFAIL",
+    "UNEXPECTEDPASS": "XPASS",
+    "SKIP": "UNSUPPORTED",
+    "ERROR": "UNRESOLVED",
+    "INTERRUPT": "UNRESOLVED",
+}
+
+# DejaGnu result -> summary line, in the order DejaGnu prints them.
+DEJAGNU_SUMMARY = (
+    ("PASS", "# of expected passes\t\t{}"),
+    ("FAIL", "# of unexpected failures\t{}"),
+    ("XPASS", "# of unexpected successes\t{}"),
+    ("XFAIL", "# of expected failures\t\t{}"),
+    ("UNRESOLVED", "# of unresolved testcases\t{}"),
+    ("UNSUPPORTED", "# of unsupported tests\t\t{}"),
+)
+
+
+# Helpers
+
+def log(message):
+    """Print a progress message."""
+    print("run-baremetal-tests: {}".format(message), flush=True)
+
+
+def die(message):
+    """Print an error message and exit with a non-zero status."""
+    sys.exit("run-baremetal-tests: error: {}".format(message))
+
+
+def tcl_word(value):
+    """Return VALUE quoted with braces as a single Tcl word."""
+    if re.search(r"[{}\\]", value):
+        die("cannot quote '{}' for Tcl".format(value))
+    return "{" + value + "}"
+
+
+def tcl_set(name, value):
+    """Return a Tcl command that sets variable NAME to VALUE."""
+    return "set {} {}".format(name, tcl_word(value))
+
+
+def format_command(cmd):
+    """Return CMD as a string that can be pasted into a shell."""
+    return " ".join(shlex.quote(arg) for arg in cmd)
+
+
+def output_of(cmd):
+    """Run CMD and return its standard output without surrounding spaces."""
+    return subprocess.check_output(cmd, universal_newlines=True).strip()
+
+
+def write_file(path, contents):
+    """Write CONTENTS to the file PATH, replacing it."""
+    with open(path, "w") as handle:
+        handle.write(contents)
+
+
+# Command line
+
+def parse_args(argv):
+    """Parse and validate the command line; paths are made absolute."""
+    parser = argparse.ArgumentParser(
+        description=__doc__.split("\n\n")[0],
+        epilog="\n\n".join(__doc__.split("\n\n")[1:]),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument("--tool", required=True,
+                        choices=sorted(list(TESTSUITES) + ["picolibc"]))
+    parser.add_argument("--src",
+                        help="directory with binutils, gdb, gcc, newlib and picolibc sources")
+    for name in SOURCES:
+        parser.add_argument("--{}-src".format(name),
+                            help="{} sources (default: <--src>/{})".format(name, name))
+    parser.add_argument("--toolchain", required=True,
+                        help="toolchain installation prefix")
+    parser.add_argument("--board", required=True,
+                        choices=SIM_BOARDS + GDB_BOARDS,
+                        help="gdb-* boards for gdb, sim-* boards otherwise")
+    parser.add_argument("--results-dir", required=True,
+                        help="where to save .sum, .log and site.exp files")
+    parser.add_argument("--work-dir", default="work",
+                        help="where to run the testsuites (default: ./work)")
+    parser.add_argument("--dejagnu",
+                        help="DejaGnu installation prefix (default: runtest from PATH)")
+    parser.add_argument("--nsim-path",
+                        help="nSIM installation (NSIM_HOME); default: nsimdrv from PATH")
+    parser.add_argument("--qemu-path",
+                        help="QEMU installation prefix; default: qemu-system-* from PATH")
+    parser.add_argument("--runtest-flags", default="",
+                        help="extra runtest arguments, e.g. 'execute.exp=2000*'; "
+                             "for picolibc extra 'meson test' arguments, e.g. test names")
+    parser.add_argument("-j", "--jobs", type=int, default=1,
+                        help="parallel jobs for gcc, g++, libstdc++ and picolibc")
+
+    arc = parser.add_argument_group("ARC multilib options")
+    arc.add_argument("--with-cpu", help="-mcpu= value")
+
+    riscv = parser.add_argument_group("RISC-V multilib options")
+    riscv.add_argument("--with-arch", help="-march= value")
+    riscv.add_argument("--with-abi", help="-mabi= value")
+    riscv.add_argument("--with-tune", help="-mtune= value")
+    riscv.add_argument("--with-cmodel", help="-mcmodel= value")
+
+    parser.add_argument("--target-cflags", default="no-flags",
+                        help="extra multilib flags separated by commas, or 'no-flags' "
+                             "(default)")
+    parser.add_argument("--oslib", default="semihost", choices=OSLIBS,
+                        help="semihost (default) or hostlink (ARC on nSIM only)")
+
+    args = parser.parse_args(argv)
+
+    if args.tool == "gdb" and args.board not in GDB_BOARDS:
+        parser.error("--tool=gdb requires one of: {}".format(", ".join(GDB_BOARDS)))
+    if args.tool != "gdb" and args.board not in SIM_BOARDS:
+        parser.error("--tool={} requires one of: {}".format(
+            args.tool, ", ".join(SIM_BOARDS)))
+    if args.jobs < 1:
+        parser.error("--jobs must be at least 1")
+    if args.oslib == "hostlink" and not args.board.endswith("-nsim"):
+        parser.error("--oslib=hostlink requires an nSIM board")
+    if args.oslib == "hostlink" and args.tool == "picolibc":
+        parser.error("--tool=picolibc supports only --oslib=semihost")
+
+    paths = ["src", "toolchain", "results_dir", "work_dir", "dejagnu", "nsim_path",
+             "qemu_path"] + [name + "_src" for name in SOURCES]
+    for name in paths:
+        value = getattr(args, name)
+        if value:
+            setattr(args, name, os.path.abspath(value))
+
+    return args
+
+
+def source_dir(args, name):
+    """Return the NAME source tree given by --NAME-src or --src."""
+    path = getattr(args, name + "_src")
+    if path:
+        return path
+    if not args.src:
+        die("--src or --{}-src is required".format(name))
+    return os.path.join(args.src, name)
+
+
+# Toolchain
+
+class Toolchain:
+    """An installed baremetal toolchain.
+
+    Attributes:
+        bindir: directory with the <triplet>-* programs.
+        triplet: target triplet reported by gcc -dumpmachine.
+        tooldir: <prefix>/<triplet> directory with the C library.
+        family: "arc" (ARC and ARC64) or "riscv".
+        libc: "newlib" or "picolibc".
+        newlib_h: path to newlib.h, which Picolibc also installs.
+    """
+
+    def __init__(self, prefix):
+        self.bindir = os.path.join(prefix, "bin")
+        self.triplet = self._find_triplet()
+        self.tooldir = os.path.join(prefix, self.triplet)
+
+        if "-linux" in self.triplet:
+            die("Linux toolchains are not supported yet")
+
+        if self.triplet.startswith("arc"):
+            self.family = "arc"
+        elif self.triplet.startswith("riscv"):
+            self.family = "riscv"
+        else:
+            die("unsupported target '{}'".format(self.triplet))
+
+        include = os.path.join(self.tooldir, "include")
+        self.newlib_h = os.path.join(include, "newlib.h")
+        if os.path.isfile(os.path.join(include, "picolibc.h")):
+            self.libc = "picolibc"
+        elif os.path.isfile(self.newlib_h):
+            self.libc = "newlib"
+        else:
+            die("neither picolibc.h nor newlib.h found in {}".format(include))
+
+    def _find_triplet(self):
+        """Return the only target triplet of the compilers in bindir.
+
+        Toolchains may also install aliases (e.g. riscv64-elf-gcc); they
+        must report the same triplet. *-tcf-gcc wrappers are skipped.
+        """
+        compilers = [path for path in sorted(glob.glob(os.path.join(self.bindir, "*-gcc")))
+                     if not path.endswith("-tcf-gcc")]
+        if not compilers:
+            die("no *-gcc found in {}".format(self.bindir))
+
+        triplets = {output_of([compiler, "-dumpmachine"]) for compiler in compilers}
+        if len(triplets) != 1:
+            die("several targets found in {}: {}".format(
+                self.bindir, ", ".join(sorted(triplets))))
+
+        triplet = triplets.pop()
+        if not os.access(os.path.join(self.bindir, triplet + "-gcc"), os.X_OK):
+            die("{}-gcc not found in {}".format(triplet, self.bindir))
+        return triplet
+
+    def program(self, name):
+        """Return the path to the <triplet>-NAME program."""
+        return os.path.join(self.bindir, "{}-{}".format(self.triplet, name))
+
+    def is_arc_classic(self):
+        """Return True for ARCv1/ARCv2 targets, as opposed to ARC64."""
+        return self.triplet.split("-")[0] in ("arc", "arceb")
+
+    def newlib_version(self):
+        """Return _NEWLIB_VERSION from _newlib_version.h, or None."""
+        path = os.path.join(self.tooldir, "include", "_newlib_version.h")
+        if not os.path.isfile(path):
+            return None
+        with open(path) as handle:
+            match = re.search(r'#define\s+_NEWLIB_VERSION\s+"([^"]+)"', handle.read())
+        return match.group(1) if match else None
+
+
+# Multilib flags
+
+def requested_flags(args, family):
+    """Return the multilib flags requested by --with-* and --target-cflags.
+
+    Only --with-cpu is accepted for ARC and only the RISC-V --with-* options
+    for RISC-V.
+    """
+    riscv_options = (
+        ("--with-arch", "-march", args.with_arch),
+        ("--with-abi", "-mabi", args.with_abi),
+        ("--with-tune", "-mtune", args.with_tune),
+        ("--with-cmodel", "-mcmodel", args.with_cmodel),
+    )
+
+    flags = []
+    if family == "arc":
+        for option, _, value in riscv_options:
+            if value:
+                die("{} is not supported for ARC targets".format(option))
+        if args.with_cpu:
+            flags.append("-mcpu=" + args.with_cpu)
+    else:
+        if args.with_cpu:
+            die("--with-cpu is not supported for RISC-V targets")
+        for _, flag, value in riscv_options:
+            if value:
+                flags.append("{}={}".format(flag, value))
+
+    if args.target_cflags.strip() != "no-flags":
+        flags += [flag for flag in re.split(r"[,\s]+", args.target_cflags) if flag]
+
+    # Multilib flags are separated by '/' in the --target_board value.
+    for flag in flags:
+        if "/" in flag or " " in flag:
+            die("invalid multilib flag '{}'".format(flag))
+
+    return flags
+
+
+def predefined_macros(gcc, flags):
+    """Return the sorted macro definitions of GCC with FLAGS.
+
+    Dies if the compiler rejects FLAGS.
+    """
+    result = subprocess.run(
+        [gcc] + flags + ["-E", "-dM", "-x", "c", os.devnull],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+    if result.returncode != 0:
+        die("the compiler rejects '{}':\n{}".format(" ".join(flags), result.stderr))
+    return sorted(result.stdout.splitlines())
+
+
+def check_multilib(gcc, flags):
+    """Die unless FLAGS select a multilib of GCC.
+
+    GCC silently falls back to the default multilib for unknown combinations
+    and then links libraries built for other options. Falling back is fine
+    only when FLAGS are the compiler defaults, i.e. do not change the
+    predefined macros.
+    """
+    if not flags:
+        return
+    selected = predefined_macros(gcc, flags)
+    if (output_of([gcc] + flags + ["-print-multi-directory"]) == "."
+            and selected != predefined_macros(gcc, [])):
+        die("'{}' does not select a multilib of the toolchain; see {} -print-multi-lib".format(
+            " ".join(flags), os.path.basename(gcc)))
+
+
+def multilib_flags(args, toolchain):
+    """Return the validated multilib flags for the --target_board value."""
+    flags = requested_flags(args, toolchain.family)
+    check_multilib(toolchain.program("gcc"), flags)
+    return flags
+
+
+def target_board(board, flags):
+    """Return the runtest --target_board value for BOARD with FLAGS."""
+    return "/".join([board] + flags)
+
+
+# Environment
+
+def board_env(toolchain, oslib):
+    """Return the DEJAGNU_* variables the boards need for TOOLCHAIN and OSLIB."""
+    key = (toolchain.family, toolchain.libc, oslib)
+    if key not in BOARD_ENV:
+        die("--oslib={} is not supported for {}".format(oslib, toolchain.triplet))
+    env = dict(BOARD_ENV[key])
+    # Picolibc for ARCv2 does not fully support small data.
+    if toolchain.libc == "picolibc" and toolchain.is_arc_classic():
+        env["DEJAGNU_CFLAGS"] = "-mno-sdata"
+    return env
+
+
+def search_path(args, toolchain, current):
+    """Return PATH with the toolchain, DejaGnu, nSIM and QEMU first.
+
+    CURRENT is the caller's PATH.
+    """
+    paths = [toolchain.bindir]
+    if args.dejagnu:
+        paths.append(os.path.join(args.dejagnu, "bin"))
+    if args.nsim_path:
+        if not os.access(os.path.join(args.nsim_path, "bin", "nsimdrv"), os.X_OK):
+            die("bin/nsimdrv not found in {}".format(args.nsim_path))
+        paths.append(os.path.join(args.nsim_path, "bin"))
+    if args.qemu_path:
+        if not os.path.isdir(os.path.join(args.qemu_path, "bin")):
+            die("bin not found in {}".format(args.qemu_path))
+        paths.append(os.path.join(args.qemu_path, "bin"))
+    paths.append(current)
+    # The gdb-* boards call ss(8), which is in /usr/sbin on some
+    # distributions.
+    if args.board in GDB_BOARDS:
+        paths.append("/usr/sbin")
+    return os.pathsep.join(paths)
+
+
+def make_env(args, toolchain):
+    """Return the environment for runtest or meson and check that the tools exist."""
+    env = dict(os.environ)
+    env["PATH"] = search_path(args, toolchain, env.get("PATH", ""))
+    if args.nsim_path:
+        env["NSIM_HOME"] = args.nsim_path
+
+    if args.tool == "picolibc":
+        programs = ["meson", "ninja"]
+        if args.board.endswith("-nsim"):
+            programs.append("nsimdrv")
+        for program in programs:
+            if not shutil.which(program, path=env["PATH"]):
+                die("{} not found".format(program))
+        return env
+
+    env["DEJAGNU"] = DEJAGNU_CONFIG
+    env["LC_ALL"] = "C"
+    for name in BOARD_ENV_VARS:
+        env.pop(name, None)
+    env.update(board_env(toolchain, args.oslib))
+
+    if not shutil.which("runtest", path=env["PATH"]):
+        die("runtest not found; use --dejagnu")
+    if (args.board.endswith("-nsim") and "DEJAGNU_NSIM_EXE" not in env
+            and not shutil.which("nsimdrv", path=env["PATH"])):
+        die("nsimdrv not found; use --nsim-path")
+
+    return env
+
+
+# site.exp
+
+def read_development_sh(binutils_src):
+    """Return the development and experimental values of bfd/development.sh."""
+    path = os.path.join(binutils_src, "bfd", "development.sh")
+    if not os.path.isfile(path):
+        die("{} not found".format(path))
+    values = {}
+    with open(path) as handle:
+        for line in handle:
+            match = re.match(r"^(development|experimental)=(\w+)", line)
+            if match:
+                values[match.group(1)] = match.group(2)
+    return values
+
+
+def binutils_site_exp(testsuite, toolchain, binutils_src):
+    """Return site.exp lines for the binutils, gas and ld testsuites."""
+    development = read_development_sh(binutils_src)
+    lines = [
+        tcl_set("development", development.get("development", "true")),
+        tcl_set("experimental", development.get("experimental", "true")),
+        tcl_set("enable_libctf", "yes"),
+    ]
+    lines += [tcl_set(var, toolchain.program(name)) for var, name in BINUTILS_PROGRAMS]
+    lines += [
+        tcl_set("CC_FOR_TARGET", toolchain.program("gcc")),
+        tcl_set("CXX_FOR_TARGET", toolchain.program("g++")),
+    ]
+
+    if testsuite == "binutils":
+        # binutils/Makefile.am passes it to runtest with -O0 appended.
+        lines.append(tcl_set("CFLAGS_FOR_TARGET", "-g -O0"))
+    elif testsuite == "ld":
+        lines += [tcl_set(name, toolchain.program(name)) for name in LD_PROGRAMS]
+        # ld passes it to the compiler with -B, so that the tested ld is used.
+        bindir = os.path.join(toolchain.tooldir, "bin")
+        if os.path.isdir(bindir):
+            lines.append(tcl_set("ld_testsuite_bindir", bindir))
+
+    return lines
+
+
+def gcc_site_exp(toolchain, tmpdir):
+    """Return site.exp lines for the gcc and g++ testsuites."""
+    return [
+        tcl_set("rootme", tmpdir),
+        tcl_set("libiconv", ""),
+        tcl_set("CFLAGS", ""),
+        tcl_set("CXXFLAGS", ""),
+        tcl_set("GCC_UNDER_TEST", toolchain.program("gcc")),
+        tcl_set("GXX_UNDER_TEST", toolchain.program("g++")),
+    ]
+
+
+def newlib_site_exp(toolchain):
+    """Return site.exp lines for the newlib testsuite."""
+    version = toolchain.newlib_version()
+    return [tcl_set("tool_version", version)] if version else []
+
+
+def gdb_site_exp(toolchain):
+    """Return site.exp lines for the gdb testsuite."""
+    return [
+        tcl_set("GDB", toolchain.program("gdb")),
+        tcl_set("enable_libctf", "yes"),
+        "source $srcdir/lib/append_gdb_boards_dir.exp",
+    ]
+
+
+def site_exp(testsuite, srcdir, tmpdir, toolchain, src):
+    """Return the contents of the local site.exp for TESTSUITE.
+
+    SRCDIR is the testsuite directory, TMPDIR the runtest working directory
+    and SRC the source tree of the testsuite.
+    """
+    lines = [
+        tcl_set("srcdir", srcdir),
+        tcl_set("tmpdir", tmpdir),
+        tcl_set("target_triplet", toolchain.triplet),
+        tcl_set("target_alias", toolchain.triplet),
+    ]
+
+    if testsuite in BINUTILS_TESTSUITES:
+        lines += binutils_site_exp(testsuite, toolchain, src)
+    elif testsuite in ("gcc", "g++"):
+        lines += gcc_site_exp(toolchain, tmpdir)
+    elif testsuite == "libstdc++":
+        lines.append(tcl_set("libiconv", ""))
+    elif testsuite == "newlib":
+        lines += newlib_site_exp(toolchain)
+    elif testsuite == "gdb":
+        lines += gdb_site_exp(toolchain)
+
+    return "\n".join(lines) + "\n"
+
+
+# Running the testsuite
+
+def touch_gcc_files(gcc_src):
+    """Fix the timestamps of generated files in the GCC sources.
+
+    gcc.dg/cpp/_Pragma3.c and direct2s.c depend on them. Only a warning is
+    printed on failure, e.g. for read-only sources.
+
+    gcc_update creates a temporary file in GCC_SRC. The timestamps of GCC_SRC
+    are restored, as Makefile.in rebuilds the toolchain when it is newer.
+    """
+    stat = os.stat(gcc_src)
+    try:
+        subprocess.check_call(
+            [os.path.join(gcc_src, "contrib", "gcc_update"), "--silent", "--touch"],
+            cwd=gcc_src, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except (OSError, subprocess.CalledProcessError):
+        log("warning: 'contrib/gcc_update --touch' failed in {}".format(gcc_src))
+    try:
+        os.utime(gcc_src, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    except OSError:
+        pass
+
+
+def prepare_workdir(testsuite, workdir, toolchain):
+    """Create files some testsuites expect in the build tree."""
+    if testsuite == "ld":
+        # The test plugins exist only in the ld build tree. With an empty
+        # libtool file ld-plugin/plugin.exp skips them instead of failing.
+        write_file(os.path.join(workdir, "libldtestplug.la"), "")
+    elif testsuite == "newlib":
+        # Read by newlib.locale/UTF-8.exp through $objdir, which is the
+        # current directory.
+        os.makedirs(os.path.join(workdir, "targ-include"))
+        shutil.copy(toolchain.newlib_h, os.path.join(workdir, "targ-include"))
+
+
+def run_single(workdir, cmd, env):
+    """Run runtest CMD in WORKDIR.
+
+    The exit status is ignored: it is non-zero when a test fails.
+    """
+    log("running {} in {}".format(format_command(cmd), workdir))
+    subprocess.call(cmd, cwd=workdir, env=env)
+
+
+def run_parallel(testsuite, workdir, cmd, env, jobs, make_site_exp, gcc_src):
+    """Run JOBS runtest processes for TESTSUITE and merge their results.
+
+    The processes share the tests through GCC_RUNTEST_PARALLELIZE_DIR. Each
+    one runs in its own WORKDIR/<n> directory with a site.exp generated by
+    MAKE_SITE_EXP(directory); its output goes to runtest.out there.
+    """
+    lockdir = os.path.join(workdir, "parallel")
+    os.makedirs(lockdir)
+    env = dict(env, GCC_RUNTEST_PARALLELIZE_DIR=lockdir)
+
+    log("running {} in {} with {} jobs".format(format_command(cmd), workdir, jobs))
+    jobdirs = []
+    procs = []
+    try:
+        for index in range(1, jobs + 1):
+            jobdir = os.path.join(workdir, str(index))
+            os.makedirs(jobdir)
+            write_file(os.path.join(jobdir, "site.exp"), make_site_exp(jobdir))
+            output = open(os.path.join(jobdir, "runtest.out"), "w")
+            jobdirs.append(jobdir)
+            procs.append((subprocess.Popen(cmd, cwd=jobdir, env=env, stdout=output,
+                                           stderr=subprocess.STDOUT), output))
+        for proc, output in procs:
+            proc.wait()
+            output.close()
+    finally:
+        # Stop the remaining jobs if the script is interrupted.
+        for proc, output in procs:
+            if proc.poll() is None:
+                proc.terminate()
+                proc.wait()
+            output.close()
+
+    merge_results(testsuite, workdir, jobdirs, gcc_src)
+
+
+def merge_results(testsuite, workdir, jobdirs, gcc_src):
+    """Merge the .sum and .log files of JOBDIRS into WORKDIR.
+
+    contrib/dg-extract-results.py of GCC is used. Nothing is written if no
+    job produced results.
+    """
+    merge = [sys.executable, os.path.join(gcc_src, "contrib", "dg-extract-results.py")]
+    for ext, options in (("sum", []), ("log", ["-L"])):
+        name = "{}.{}".format(testsuite, ext)
+        parts = [os.path.join(jobdir, name) for jobdir in jobdirs
+                 if os.path.isfile(os.path.join(jobdir, name))]
+        if not parts:
+            return
+        with open(os.path.join(workdir, name), "w") as handle:
+            if subprocess.call(merge + options + parts, stdout=handle) != 0:
+                die("cannot merge {} files; see runtest.out in {}/*".format(name, workdir))
+
+
+def run_testsuite(args, toolchain, flags, env):
+    """Run the testsuite of --tool in a fresh work directory.
+
+    Returns the work directory, which contains site.exp and, if the run
+    succeeded, the <tool>.sum and <tool>.log files.
+    """
+    testsuite = args.tool
+    component, subdir = TESTSUITES[testsuite]
+    src = source_dir(args, component)
+    srcdir = os.path.join(src, subdir)
+    if not os.path.isdir(srcdir):
+        die("{} not found".format(srcdir))
+
+    workdir = os.path.join(args.work_dir, testsuite)
+    if os.path.isdir(workdir):
+        shutil.rmtree(workdir)
+    os.makedirs(workdir)
+
+    def make_site_exp(tmpdir):
+        return site_exp(testsuite, srcdir, tmpdir, toolchain, src)
+
+    write_file(os.path.join(workdir, "site.exp"), make_site_exp(workdir))
+    prepare_workdir(testsuite, workdir, toolchain)
+    if testsuite in ("gcc", "g++"):
+        touch_gcc_files(src)
+
+    cmd = ["runtest", "--tool", testsuite,
+           "--target_board=" + target_board(args.board, flags)]
+    cmd += shlex.split(args.runtest_flags)
+
+    if testsuite in PARALLEL_TESTSUITES and args.jobs > 1:
+        run_parallel(testsuite, workdir, cmd, env, args.jobs, make_site_exp, src)
+    else:
+        run_single(workdir, cmd, env)
+
+    return workdir
+
+
+# Picolibc
+
+def meson_string(value):
+    """Return VALUE as a Meson string literal."""
+    return "'" + value.replace("\\", "\\\\").replace("'", "\\'") + "'"
+
+
+def meson_array(values):
+    """Return VALUES as a Meson array of strings."""
+    return "[" + ", ".join(meson_string(value) for value in values) + "]"
+
+
+def simulator_wrapper(board, toolchain):
+    """Return the scripts/wrapper program that runs TOOLCHAIN programs for BOARD."""
+    simulator = board.split("-", 1)[1]
+    path = os.path.join(WRAPPERS_DIR, simulator, toolchain.triplet + "-run")
+    if not os.access(path, os.X_OK):
+        die("{} not found".format(path))
+    return path
+
+
+def picolibc_cross_file(board, toolchain, flags):
+    """Return the Meson cross file for the Picolibc tests.
+
+    The host machine and the properties are taken from
+    crossfiles/cross-<cpu>-tests.txt. The binaries are the tools of TOOLCHAIN,
+    with the multilib FLAGS for the compilers, and the simulator wrapper for
+    BOARD.
+    """
+    cpu = toolchain.triplet.split("-")[0]
+    template_path = os.path.join(CROSSFILES_DIR, "cross-{}-tests.txt".format(cpu))
+    if not os.path.isfile(template_path):
+        die("{} not found".format(template_path))
+    template = configparser.ConfigParser(interpolation=None)
+    template.read(template_path)
+
+    # The tests are linked with the Picolibc being tested.
+    cflags = ["-nostdlib"] + flags
+    # Picolibc for ARCv2 does not fully support small data.
+    if toolchain.is_arc_classic():
+        cflags.append("-mno-sdata")
+
+    binaries = [
+        ("c", meson_array([toolchain.program("gcc")] + cflags)),
+        ("cpp", meson_array([toolchain.program("g++")] + cflags)),
+    ]
+    binaries += [(name, meson_string(toolchain.program(name)))
+                 for name in ("ar", "as", "nm", "strip")]
+    binaries.append(("exe_wrapper", meson_array([simulator_wrapper(board, toolchain)])))
+
+    lines = ["[binaries]"]
+    lines += ["{} = {}".format(name, value) for name, value in binaries]
+    for section in ("host_machine", "properties"):
+        lines += ["", "[{}]".format(section)]
+        lines += ["{} = {}".format(key, value) for key, value in template.items(section)]
+    return "\n".join(lines) + "\n"
+
+
+def run_checked(cmd, env, what):
+    """Run CMD and die with a message about WHAT if it fails."""
+    log("running {}".format(format_command(cmd)))
+    if subprocess.call(cmd, env=env) != 0:
+        die("{} failed".format(what))
+
+
+def read_meson_results(path):
+    """Return the (test name, Meson result) pairs of the JSON test log PATH."""
+    results = []
+    with open(path) as handle:
+        for line in handle:
+            if line.strip():
+                test = json.loads(line)
+                results.append((test["name"], test["result"]))
+    return results
+
+
+def dejagnu_sum(tool, results, triplet, board):
+    """Return a DejaGnu .sum file for TOOL with the Meson RESULTS."""
+    lines = [
+        "Test run by {} on {}".format(os.environ.get("USER", "unknown"), time.ctime()),
+        "Target is {}".format(triplet),
+        "",
+        "\t\t=== {} tests ===".format(tool),
+        "",
+        "Schedule of variations:",
+        "    {}".format(board),
+        "",
+        "Running target {}".format(board),
+    ]
+    counts = {}
+    for name, result in sorted(results):
+        status = MESON_RESULTS.get(result, "UNRESOLVED")
+        counts[status] = counts.get(status, 0) + 1
+        lines.append("{}: {}".format(status, name))
+    lines += ["", "\t\t=== {} Summary ===".format(tool), ""]
+    lines += [line.format(counts[status]) for status, line in DEJAGNU_SUMMARY
+              if status in counts]
+    return "\n".join(lines) + "\n"
+
+
+def copy_meson_log(source, target):
+    """Copy the Meson test log SOURCE to TARGET without the caller's environment.
+
+    The environment may contain credentials, e.g. in Jenkins.
+    """
+    with open(source) as src, open(target, "w") as dst:
+        for line in src:
+            if not line.startswith("Inherited environment:"):
+                dst.write(line)
+
+
+def run_picolibc(args, toolchain, flags, env):
+    """Build and run the Picolibc tests in a fresh work directory.
+
+    Returns the work directory, which contains cross.txt and, if the tests
+    ran, picolibc.sum and picolibc.log.
+    """
+    srcdir = source_dir(args, "picolibc")
+    if not os.path.isfile(os.path.join(srcdir, "meson.build")):
+        die("{} not found".format(os.path.join(srcdir, "meson.build")))
+
+    workdir = os.path.join(args.work_dir, "picolibc")
+    if os.path.isdir(workdir):
+        shutil.rmtree(workdir)
+    os.makedirs(workdir)
+    cross_file = os.path.join(workdir, "cross.txt")
+    write_file(cross_file, picolibc_cross_file(args.board, toolchain, flags))
+
+    builddir = os.path.join(workdir, "build")
+    setup = ["meson", "setup", builddir, srcdir, "--cross-file", cross_file,
+             "-Dc_args=" + PICOLIBC_CFLAGS, "-Dcpp_args=" + PICOLIBC_CFLAGS]
+    setup += PICOLIBC_OPTIONS + PICOLIBC_FAMILY_OPTIONS[toolchain.family]
+    run_checked(setup, env, "meson setup")
+    # Ninja picks the number of build jobs itself.
+    run_checked(["meson", "compile", "-C", builddir], env, "building the Picolibc tests")
+
+    test = ["meson", "test", "-C", builddir,
+            "--num-processes", str(args.jobs),
+            "--timeout-multiplier", str(PICOLIBC_TIMEOUT_MULTIPLIER)]
+    test += shlex.split(args.runtest_flags)
+    log("running {}".format(format_command(test)))
+    # The exit status is non-zero when a test fails.
+    subprocess.call(test, env=env)
+
+    logdir = os.path.join(builddir, "meson-logs")
+    json_log = os.path.join(logdir, "testlog.json")
+    if os.path.isfile(json_log):
+        board = target_board(args.board, flags)
+        write_file(os.path.join(workdir, "picolibc.sum"),
+                   dejagnu_sum("picolibc", read_meson_results(json_log),
+                               toolchain.triplet, board))
+        copy_meson_log(os.path.join(logdir, "testlog.txt"),
+                       os.path.join(workdir, "picolibc.log"))
+    return workdir
+
+
+def save_results(results_dir, testsuite, workdir):
+    """Copy the .sum, .log, site.exp and cross.txt files of WORKDIR to RESULTS_DIR.
+
+    site.exp and cross.txt are saved as <testsuite>.site.exp and
+    <testsuite>.cross.txt. Missing files are skipped.
+    """
+    os.makedirs(results_dir, exist_ok=True)
+    files = (
+        (testsuite + ".sum", testsuite + ".sum"),
+        (testsuite + ".log", testsuite + ".log"),
+        ("site.exp", testsuite + ".site.exp"),
+        ("cross.txt", testsuite + ".cross.txt"),
+    )
+    for name, target in files:
+        path = os.path.join(workdir, name)
+        if os.path.isfile(path):
+            shutil.copy(path, os.path.join(results_dir, target))
+
+
+def main(argv):
+    """Run the testsuite selected on the command line ARGV."""
+    args = parse_args(argv)
+
+    toolchain = Toolchain(args.toolchain)
+    if args.tool in ("newlib", "picolibc") and toolchain.libc != args.tool:
+        die("--tool={} requires a {} toolchain".format(args.tool, args.tool.capitalize()))
+    flags = multilib_flags(args, toolchain)
+    env = make_env(args, toolchain)
+    log("target {} ({}, {}), board {}".format(
+        toolchain.triplet, toolchain.libc, args.oslib, target_board(args.board, flags)))
+    if args.jobs > 1 and args.tool not in PARALLEL_TESTSUITES + ("picolibc",):
+        log("--jobs is ignored for --tool={}".format(args.tool))
+
+    if args.tool == "picolibc":
+        workdir = run_picolibc(args, toolchain, flags, env)
+    else:
+        workdir = run_testsuite(args, toolchain, flags, env)
+    save_results(args.results_dir, args.tool, workdir)
+
+    summary = os.path.join(args.results_dir, args.tool + ".sum")
+    if not os.path.isfile(summary):
+        die("no results for {}".format(args.tool))
+    subprocess.call([sys.executable, SUMMARY_SCRIPT, args.tool, summary])
+    log("results are in {}".format(args.results_dir))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

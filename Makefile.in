@@ -739,17 +739,6 @@ stamps/build-picolibc-baremetal: $(PICOLIBC_SRCDIR) stamps/build-gcc-stage1-bare
 	meson install -C $(notdir $@)
 	mkdir -p $(dir $@) && touch $@
 
-stamps/build-picolibc-baremetal-tests: $(PICOLIBC_SRCDIR) stamps/build-gcc-stage2-baremetal
-	rm -rf $@ $(notdir $@)
-	mkdir $(notdir $@)
-	meson setup $(notdir $@) $< \
-		--cross-file $(srcdir)/crossfiles/cross-$(TARGET_CPU)-tests.txt \
-		$(CONFIGURE_PICOLIBC) \
-		-Dtests=true \
-		-Dmultilib-exclude="em_mini"
-	meson compile -C $(notdir $@)
-	mkdir -p $(dir $@) && touch $@
-
 stamps/build-picolibc-nano-baremetal: $(PICOLIBC_SRCDIR) stamps/build-gcc-stage2-baremetal
 	rm -rf $@ $(notdir $@)
 	mkdir $(notdir $@)
@@ -860,90 +849,57 @@ stamps/build-dejagnu: $(DEJAGNU_SRCDIR)
 # Tests
 #
 
-export DEJAGNU = $(srcdir)/scripts/dejagnu/site.exp
+# The testsuites are run against the installed toolchain by
+# scripts/run-baremetal-tests, as in the Jenkins jobs. <tool>.sum and
+# <tool>.log are saved in $(TEST_RESULTS_DIR).
+#
+# CHECK_TARGET_CFLAGS: multilib flags separated by commas (e.g.
+#   -march=rv32imac,-mabi=ilp32), or no-flags for the compiler defaults.
+# CHECK_JOBS: parallel jobs for the gcc, g++ and Picolibc tests.
+# RUNTESTFLAGS: extra runtest arguments (meson test arguments for Picolibc).
 
-DEJAGNU_PATH := $(srcdir)/scripts/wrapper/$(WITH_SIM):$(INSTALL_DIR)/bin:$(PATH)
-DEJAGNU_BOARD_NAME ?= sim-general
-# Optional multilib flags appended to the board name as /FLAG/FLAG...
-# (e.g. -march=rv32imac/-mabi=ilp32) to form a --target_board= value.
-DEJAGNU_BOARD_MULTILIB ?=
-ifeq ($(strip $(DEJAGNU_BOARD_MULTILIB)),)
-DEJAGNU_BOARD := $(DEJAGNU_BOARD_NAME)
-else
-DEJAGNU_BOARD := $(DEJAGNU_BOARD_NAME)/$(strip $(DEJAGNU_BOARD_MULTILIB))
-endif
-# The GDB testsuite runs the simulator as a GDB server (gdb-nsim or gdb-qemu).
-DEJAGNU_GDB_BOARD_NAME ?= gdb-$(WITH_SIM)
-ifeq ($(strip $(DEJAGNU_BOARD_MULTILIB)),)
-DEJAGNU_GDB_BOARD := $(DEJAGNU_GDB_BOARD_NAME)
-else
-DEJAGNU_GDB_BOARD := $(DEJAGNU_GDB_BOARD_NAME)/$(strip $(DEJAGNU_BOARD_MULTILIB))
-endif
-DEJAGNU_DEPENDENCIES := stamps/build-dejagnu
+CHECK_TARGET_CFLAGS ?= no-flags
+CHECK_JOBS ?= 1
+TEST_WORK_DIR := $(builddir)/build-tests
+TEST_RESULTS_DIR := $(TEST_WORK_DIR)/results
+
+RUN_BAREMETAL_TESTS := $(srcdir)/scripts/run-baremetal-tests \
+	--toolchain=$(INSTALL_DIR) \
+	--dejagnu=$(INSTALL_DIR) \
+	--binutils-src=$(BINUTILS_SRCDIR) \
+	--gcc-src=$(GCC_SRCDIR) \
+	--gdb-src=$(GDB_SRCDIR) \
+	--newlib-src=$(NEWLIB_SRCDIR) \
+	--picolibc-src=$(PICOLIBC_SRCDIR) \
+	--work-dir=$(TEST_WORK_DIR) \
+	--results-dir=$(TEST_RESULTS_DIR) \
+	--target-cflags='$(CHECK_TARGET_CFLAGS)' \
+	--runtest-flags='$(RUNTESTFLAGS)' \
+	--jobs=$(CHECK_JOBS)
+
+# The GDB testsuite runs the simulator as a GDB server.
+SIM_BOARD := sim-$(WITH_SIM)
+GDB_BOARD := gdb-$(WITH_SIM)
+
+comma := ,
+empty :=
+space := $(empty) $(empty)
+CHECK_GCC_TOOLS := gcc $(if $(filter c++,$(subst $(comma),$(space),$(CONFIGURE_GCC_LANGUAGES))),g++)
+CHECK_BINUTILS_TOOLS := binutils gas ld
+
+# Comma-separated .sum files of the tools $(1).
+result_sums = $(subst $(space),$(comma),$(strip $(foreach tool,$(1),$(TEST_RESULTS_DIR)/$(tool).sum)))
+
+CHECK_DEPENDENCIES := stamps/build-gcc-stage2-baremetal stamps/build-dejagnu
 
 # Without --enable-qemu a prebuilt QEMU is taken from PATH.
 ifeq ($(WITH_SIM),qemu)
 ifeq ($(ENABLE_QEMU),--enable-qemu)
-DEJAGNU_DEPENDENCIES += stamps/build-qemu
+CHECK_DEPENDENCIES += stamps/build-qemu
 endif
 else ifeq ($(WITH_SIM),nsim)
 else
 $(error Unsupported simulator!)
-endif
-
-ifeq ($(FAMILY),arc)
-	ifeq ($(LIBC),newlib)
-		export DEJAGNU_CFLAGS =
-		export DEJAGNU_LDFLAGS = \
-			-specs=nsim.specs \
-			-Wl,-defsym=__DEFAULT_HEAP_SIZE=256M \
-			-Wl,-defsym=__DEFAULT_STACK_SIZE=1024M
-	else ifeq ($(LIBC),picolibc)
-		export DEJAGNU_CFLAGS = $(CFLAGS_FOR_TARGET_NO_SDATA)
-		export DEJAGNU_LDFLAGS = \
-			-specs=picolibcpp.specs \
-			--crt0=semihost \
-			--oslib=semihost \
-			-Wl,--no-warn-rwx-segments
-	else
-		$(error Unsupported libc!)
-	endif
-else ifeq ($(FAMILY),riscv)
-	ifeq ($(LIBC),newlib)
-		export DEJAGNU_CFLAGS =
-		export DEJAGNU_LDFLAGS = \
-			-specs=semihost.specs \
-			-specs=arcv.specs \
-			--crt0=no-csr \
-			-Wl,-defsym=txtmem_addr=0x80000000 \
-			-Wl,-defsym=txtmem_len=32M \
-			-Wl,-defsym=datamem_addr=0x82000000 \
-			-Wl,-defsym=datamem_len=32M
-		export DEJAGNU_LDSCRIPT = -T arcv.ld
-	else ifeq ($(LIBC),picolibc)
-		export DEJAGNU_CFLAGS =
-		export DEJAGNU_LDFLAGS = \
-			-specs=picolibcpp.specs \
-			--crt0=semihost \
-			--oslib=semihost \
-			-Wl,-defsym=__flash=0x80000000 \
-			-Wl,-defsym=__flash_size=32M \
-			-Wl,-defsym=__ram=0x82000000 \
-			-Wl,-defsym=__ram_size=32M
-		export DEJAGNU_LDSCRIPT = -T picolibcpp.ld
-	else
-		$(error Unsupported libc!)
-	endif
-else
-$(error Unsupported target CPU!)
-endif
-
-# Newlib for ARC does not return exit code through
-# semihosting interface. The status wrapper is required.
-ifeq ($(LIBC),newlib)
-ifeq ($(FAMILY),arc)
-export DEJAGNU_NEEDS_STATUS_WRAPPER := 1
-endif
 endif
 
 .PHONY: \
@@ -1002,68 +958,52 @@ report-filtered: report-newlib-filtered
 endif
 
 report-gcc: stamps/check-gcc-baremetal
-	sums=`find build-gcc-stage2-baremetal -name '*.sum' | paste -sd, -`; \
-	test -n "$$sums" || { echo "No gcc .sum results"; exit 1; }; \
-	$(srcdir)/scripts/testsuite-summary gcc "$$sums"
+	$(srcdir)/scripts/testsuite-summary gcc $(call result_sums,$(CHECK_GCC_TOOLS))
 
 report-gcc-filtered: stamps/check-gcc-baremetal
-	sums=`find build-gcc-stage2-baremetal -name '*.sum' | paste -sd, -`; \
-	test -n "$$sums" || { echo "No gcc .sum results"; exit 1; }; \
-	$(FILTER_ENV) $(FILTER_SCRIPT) gcc $(LIBC) $(call filter_dir,gcc) "$$sums"
+	$(FILTER_ENV) $(FILTER_SCRIPT) gcc $(LIBC) $(call filter_dir,gcc) $(call result_sums,$(CHECK_GCC_TOOLS))
 
 report-binutils: stamps/check-binutils-baremetal
-	sums=`find build-binutils-baremetal -name '*.sum' | paste -sd, -`; \
-	test -n "$$sums" || { echo "No binutils .sum results"; exit 1; }; \
-	$(srcdir)/scripts/testsuite-summary binutils "$$sums"
+	$(srcdir)/scripts/testsuite-summary binutils $(call result_sums,$(CHECK_BINUTILS_TOOLS))
 
 report-binutils-filtered: stamps/check-binutils-baremetal
-	sums=`find build-binutils-baremetal -name '*.sum' | paste -sd, -`; \
-	test -n "$$sums" || { echo "No binutils .sum results"; exit 1; }; \
-	$(FILTER_ENV) $(FILTER_SCRIPT) binutils $(LIBC) $(call filter_dir,binutils) "$$sums"
+	$(FILTER_ENV) $(FILTER_SCRIPT) binutils $(LIBC) $(call filter_dir,binutils) $(call result_sums,$(CHECK_BINUTILS_TOOLS))
 
 report-gdb: stamps/check-gdb-baremetal
-	sums=`find build-gdb-baremetal -name '*.sum' | paste -sd, -`; \
-	test -n "$$sums" || { echo "No gdb .sum results"; exit 1; }; \
-	$(srcdir)/scripts/testsuite-summary gdb "$$sums"
+	$(srcdir)/scripts/testsuite-summary gdb $(call result_sums,gdb)
 
 report-newlib: stamps/check-newlib-baremetal
-	sums=`find build-newlib-baremetal -name '*.sum' | paste -sd, -`; \
-	test -n "$$sums" || { echo "No newlib .sum results"; exit 1; }; \
-	$(srcdir)/scripts/testsuite-summary newlib "$$sums"
+	$(srcdir)/scripts/testsuite-summary newlib $(call result_sums,newlib)
 
 report-newlib-filtered: stamps/check-newlib-baremetal
-	sums=`find build-newlib-baremetal -name '*.sum' | paste -sd, -`; \
-	test -n "$$sums" || { echo "No newlib .sum results"; exit 1; }; \
-	$(FILTER_ENV) $(FILTER_SCRIPT) newlib $(LIBC) $(call filter_dir,newlib) "$$sums"
+	$(FILTER_ENV) $(FILTER_SCRIPT) newlib $(LIBC) $(call filter_dir,newlib) $(call result_sums,newlib)
 
 report-picolibc: stamps/check-picolibc-baremetal
-	sums=`find build-picolibc-baremetal-tests -name 'test.log' | paste -sd, -`; \
-	test -n "$$sums" || { echo "No picolibc test.log results"; exit 1; }; \
-	$(srcdir)/scripts/testsuite-summary picolibc "$$sums"
+	$(srcdir)/scripts/testsuite-summary picolibc $(call result_sums,picolibc)
 
-stamps/check-gcc-baremetal: export PATH := $(DEJAGNU_PATH)
-stamps/check-gcc-baremetal: stamps/build-gcc-stage2-baremetal $(DEJAGNU_DEPENDENCIES)
-	$(MAKE) -C build-gcc-stage2-baremetal check-gcc "RUNTESTFLAGS=$(RUNTESTFLAGS) --target_board='$(DEJAGNU_BOARD)'" || true
+# A failing test does not make a check fail, only a testsuite without results.
+stamps/check-gcc-baremetal: $(CHECK_DEPENDENCIES)
+	for tool in $(CHECK_GCC_TOOLS); do \
+		$(RUN_BAREMETAL_TESTS) --board=$(SIM_BOARD) --tool=$$tool || exit 1; \
+	done
 	mkdir -p $(dir $@) && touch $@
 
-stamps/check-binutils-baremetal: export PATH := $(DEJAGNU_PATH)
-stamps/check-binutils-baremetal: stamps/build-gcc-stage2-baremetal $(DEJAGNU_DEPENDENCIES)
-	$(MAKE) -C build-binutils-baremetal check-binutils check-gas check-ld -k "RUNTESTFLAGS=$(RUNTESTFLAGS) --target_board='$(DEJAGNU_BOARD)'" || true
+stamps/check-binutils-baremetal: $(CHECK_DEPENDENCIES)
+	for tool in $(CHECK_BINUTILS_TOOLS); do \
+		$(RUN_BAREMETAL_TESTS) --board=$(SIM_BOARD) --tool=$$tool || exit 1; \
+	done
 	mkdir -p $(dir $@) && touch $@
 
-stamps/check-gdb-baremetal: export PATH := $(DEJAGNU_PATH)
-stamps/check-gdb-baremetal: stamps/build-gcc-stage2-baremetal stamps/build-gdb-baremetal $(DEJAGNU_DEPENDENCIES)
-	$(MAKE) -C build-gdb-baremetal check-gdb "RUNTESTFLAGS=$(RUNTESTFLAGS) --target_board='$(DEJAGNU_GDB_BOARD)'" || true
+stamps/check-gdb-baremetal: stamps/build-gdb-baremetal $(CHECK_DEPENDENCIES)
+	$(RUN_BAREMETAL_TESTS) --board=$(GDB_BOARD) --tool=gdb
 	mkdir -p $(dir $@) && touch $@
 
-stamps/check-newlib-baremetal: export PATH := $(DEJAGNU_PATH)
-stamps/check-newlib-baremetal: stamps/build-gcc-stage2-baremetal $(DEJAGNU_DEPENDENCIES)
-	$(MAKE) -C build-newlib-baremetal check -k "RUNTESTFLAGS=$(RUNTESTFLAGS) --target_board='$(DEJAGNU_BOARD)'" || true
+stamps/check-newlib-baremetal: $(CHECK_DEPENDENCIES)
+	$(RUN_BAREMETAL_TESTS) --board=$(SIM_BOARD) --tool=newlib
 	mkdir -p $(dir $@) && touch $@
 
-stamps/check-picolibc-baremetal: export PATH := $(DEJAGNU_PATH)
-stamps/check-picolibc-baremetal: stamps/build-picolibc-baremetal-tests $(DEJAGNU_DEPENDENCIES)
-	meson test --timeout-multiplier 9 -C $(notdir $<) -v 2>&1 | tee $(notdir $<)/test.log || true
+stamps/check-picolibc-baremetal: $(CHECK_DEPENDENCIES)
+	$(RUN_BAREMETAL_TESTS) --board=$(SIM_BOARD) --tool=picolibc
 	mkdir -p $(dir $@) && touch $@
 
 clean:

@@ -23,6 +23,7 @@ SUMMARY_KEYS = (
 SUMMARY_RE = re.compile(
     r"^# of (?P<key>" + "|".join(SUMMARY_KEYS) + r")\s+(?P<count>\d+)\s*$"
 )
+SUMMARY_HEADER_RE = re.compile(r"^\s*=== .* Summary ===\s*$")
 MESON_RE = re.compile(
     r"^(?P<key>Ok|Fail|Expected Fail|Skipped|Timeout):\s+(?P<count>\d+)\s*$"
 )
@@ -44,9 +45,12 @@ def read_dejagnu(path):
     found = False
     with open(path) as handle:
         for line in handle:
-            match = SUMMARY_RE.match(line.rstrip("\n"))
+            line = line.rstrip("\n")
+            match = SUMMARY_RE.match(line)
             if match:
                 counts[match.group("key")] = int(match.group("count"))
+                found = True
+            elif SUMMARY_HEADER_RE.match(line):
                 found = True
     return counts, found
 
