@@ -1,0 +1,16 @@
+#!/bin/bash
+
+# Run a Linux program on user-mode QEMU: <triplet>-run <program> [args...]
+#
+# The CPU is derived from the ELF attributes of the program. The dynamic
+# loader and the libraries are taken from the sysroot of <triplet>-gcc,
+# which must be in PATH.
+
+scripts="$(dirname "$(readlink -f "$0")")/../.."
+triplet="$(basename "$0" -run)"
+sysroot="$("${triplet}-gcc" -print-sysroot)" || exit 1
+
+xlen="$("${scripts}/march-to-cpu-opt" --elf-file-path "$1" --print-xlen)" || exit 1
+qemu_cpu="$("${scripts}/march-to-cpu-opt" --elf-file-path "$1" --print-qemu-cpu)" || exit 1
+
+QEMU_CPU="${qemu_cpu}" exec "qemu-riscv${xlen}" -r 5.10 -L "${sysroot}" "$@"
