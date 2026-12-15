@@ -15,6 +15,19 @@
 # You should have received a copy of the GNU General Public License
 # along with DejaGnu.  If not, see <http://www.gnu.org/licenses/>.
 
+# Board that runs programs with <target_alias>-run from PATH, e.g. the
+# user-mode QEMU wrappers of scripts/wrapper/qemu for Linux toolchains.
+#
+# Usage:
+#   runtest --target_board=sim-general[/<multilib flags>]
+#
+# Environment:
+#   DEJAGNU_CFLAGS, DEJAGNU_LDFLAGS, DEJAGNU_LDSCRIPT
+#                      Extra compile and link flags and a linker script option.
+#   DEJAGNU_NEEDS_STATUS_WRAPPER
+#                      If set, link the GCC status wrapper so execute tests
+#                      read *** EXIT code from output.
+
 # Load the generic configuration for this board. This will define a basic
 # set of routines used to communicate with the board.
 load_generic_config "sim"
