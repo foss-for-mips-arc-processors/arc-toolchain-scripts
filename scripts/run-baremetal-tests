@@ -46,6 +46,12 @@ picolibc it receives picolibc.sum, made from the Meson test results in
 DejaGnu format, picolibc.log, the Meson test log, and picolibc.cross.txt, the
 Meson cross file.
 
+--results-dir also receives <tool>.sh, a shell script that reproduces the
+run without this script: it sets the environment, creates the files of the
+work directory in the <tool> directory of the current directory and runs
+runtest (serially) or meson there. Its arguments replace --runtest-flags,
+e.g. "./gcc.sh execute.exp=pr123.c".
+
 A failing test does not make the script fail; it fails only if the testsuite
 produced no .sum file.
 """
@@ -172,6 +178,21 @@ BOARD_ENV_VARS = (
     "DEJAGNU_NSIM_HOSTLINK",
 )
 
+# Board variables that the caller may set.
+CALLER_BOARD_VARS = (
+    "DEJAGNU_NSIM_EXE",
+    "DEJAGNU_NSIM_OPTIONS",
+    "DEJAGNU_QEMU_BIN",
+    "DEJAGNU_QEMU_CPU",
+    "DEJAGNU_QEMU_OPTIONS",
+)
+
+# Script in the work directory that reproduces the run; saved as <tool>.sh.
+REPRODUCE_SCRIPT = "reproduce.sh"
+
+# Delimiter of the here-documents in the reproduction script.
+HEREDOC_END = "END_OF_FILE"
+
 # Variable -> program name for the binutils, gas and ld testsuites. Some of
 # them have no fallback to the installed tools in config/default.exp.
 BINUTILS_PROGRAMS = (
@@ -296,6 +317,12 @@ def write_file(path, contents):
         handle.write(contents)
 
 
+def write_script(path, contents):
+    """Write CONTENTS to the executable file PATH, replacing it."""
+    write_file(path, contents)
+    os.chmod(path, 0o755)
+
+
 # Command line
 
 def parse_args(argv):
@@ -318,7 +345,7 @@ def parse_args(argv):
                         choices=SIM_BOARDS + GDB_BOARDS,
                         help="gdb-* boards for gdb, sim-* boards otherwise")
     parser.add_argument("--results-dir", required=True,
-                        help="where to save .sum, .log and site.exp files")
+                        help="where to save .sum, .log, site.exp and reproduction .sh files")
     parser.add_argument("--work-dir", default="work",
                         help="where to run the testsuites (default: ./work)")
     parser.add_argument("--dejagnu",
@@ -349,6 +376,7 @@ def parse_args(argv):
                         help="semihost (default) or hostlink (ARC on nSIM only)")
 
     args = parser.parse_args(argv)
+    args.command = [os.path.realpath(__file__)] + list(argv)
 
     if args.tool == "gdb" and args.board not in GDB_BOARDS:
         parser.error("--tool=gdb requires one of: {}".format(", ".join(GDB_BOARDS)))
@@ -579,12 +607,24 @@ def search_path(args, toolchain, current):
     return os.pathsep.join(paths)
 
 
-def make_env(args, toolchain):
-    """Return the environment for runtest or meson and check that the tools exist."""
-    env = dict(os.environ)
-    env["PATH"] = search_path(args, toolchain, env.get("PATH", ""))
+def env_changes(args, toolchain):
+    """Return the environment changes for runtest or meson and check that the
+    tools exist.
+
+    The changes map variable names to their values, or to None for variables
+    that must not be set. They are all the variables the run depends on
+    besides the standard ones, e.g. HOME.
+    """
+    changes = {"PATH": search_path(args, toolchain, os.environ.get("PATH", ""))}
     if args.nsim_path:
-        env["NSIM_HOME"] = args.nsim_path
+        changes["NSIM_HOME"] = args.nsim_path
+    if args.tool != "picolibc":
+        changes["DEJAGNU"] = DEJAGNU_CONFIG
+        changes["LC_ALL"] = "C"
+        changes.update(dict.fromkeys(BOARD_ENV_VARS))
+        changes.update(board_env(toolchain, args.oslib))
+        changes.update((name, os.environ.get(name)) for name in CALLER_BOARD_VARS)
+    env = environment(changes)
 
     if args.tool == "picolibc":
         programs = ["meson", "ninja"]
@@ -593,13 +633,7 @@ def make_env(args, toolchain):
         for program in programs:
             if not shutil.which(program, path=env["PATH"]):
                 die("{} not found".format(program))
-        return env
-
-    env["DEJAGNU"] = DEJAGNU_CONFIG
-    env["LC_ALL"] = "C"
-    for name in BOARD_ENV_VARS:
-        env.pop(name, None)
-    env.update(board_env(toolchain, args.oslib))
+        return changes
 
     if not shutil.which("runtest", path=env["PATH"]):
         die("runtest not found; use --dejagnu")
@@ -607,6 +641,17 @@ def make_env(args, toolchain):
             and not shutil.which("nsimdrv", path=env["PATH"])):
         die("nsimdrv not found; use --nsim-path")
 
+    return changes
+
+
+def environment(changes):
+    """Return the caller's environment with the env_changes CHANGES applied."""
+    env = dict(os.environ)
+    for name, value in changes.items():
+        if value is None:
+            env.pop(name, None)
+        else:
+            env[name] = value
     return env
 
 
@@ -653,10 +698,10 @@ def binutils_site_exp(testsuite, toolchain, binutils_src):
     return lines
 
 
-def gcc_site_exp(toolchain, tmpdir):
+def gcc_site_exp(toolchain):
     """Return site.exp lines for the gcc and g++ testsuites."""
     return [
-        tcl_set("rootme", tmpdir),
+        "set rootme [pwd]",
         tcl_set("libiconv", ""),
         tcl_set("CFLAGS", ""),
         tcl_set("CXXFLAGS", ""),
@@ -680,15 +725,16 @@ def gdb_site_exp(toolchain):
     ]
 
 
-def site_exp(testsuite, srcdir, tmpdir, toolchain, src):
+def site_exp(testsuite, srcdir, toolchain, src):
     """Return the contents of the local site.exp for TESTSUITE.
 
-    SRCDIR is the testsuite directory, TMPDIR the runtest working directory
-    and SRC the source tree of the testsuite.
+    SRCDIR is the testsuite directory and SRC the source tree of the
+    testsuite. The runtest working directory is the current directory when
+    site.exp is read, so the same file works in any directory.
     """
     lines = [
         tcl_set("srcdir", srcdir),
-        tcl_set("tmpdir", tmpdir),
+        "set tmpdir [pwd]",
         tcl_set("target_triplet", toolchain.triplet),
         tcl_set("target_alias", toolchain.triplet),
     ]
@@ -696,7 +742,7 @@ def site_exp(testsuite, srcdir, tmpdir, toolchain, src):
     if testsuite in BINUTILS_TESTSUITES:
         lines += binutils_site_exp(testsuite, toolchain, src)
     elif testsuite in ("gcc", "g++"):
-        lines += gcc_site_exp(toolchain, tmpdir)
+        lines += gcc_site_exp(toolchain)
     elif testsuite == "libstdc++":
         lines.append(tcl_set("libiconv", ""))
     elif testsuite == "newlib":
@@ -704,6 +750,75 @@ def site_exp(testsuite, srcdir, tmpdir, toolchain, src):
     elif testsuite == "gdb":
         lines += gdb_site_exp(toolchain)
 
+    return "\n".join(lines) + "\n"
+
+
+# Reproduction script
+
+def shell_path(path):
+    """Return PATH quoted for the shell, with the caller's PATH as "$PATH"."""
+    current = os.environ.get("PATH", "")
+    if not current or current not in path:
+        return shlex.quote(path)
+    before, after = path.split(current, 1)
+    return "".join([shlex.quote(before) if before else "", '"$PATH"',
+                    shlex.quote(after) if after else ""])
+
+
+def env_commands(changes):
+    """Return shell commands that apply the env_changes CHANGES.
+
+    The rest of the caller's environment is not copied: it may contain
+    credentials, e.g. in Jenkins.
+    """
+    lines = ["export PATH=" + shell_path(changes["PATH"])]
+    lines += ["export {}={}".format(name, shlex.quote(value))
+              for name, value in sorted(changes.items())
+              if name != "PATH" and value is not None]
+    unset = sorted(name for name, value in changes.items() if value is None)
+    if unset:
+        lines.append("unset " + " ".join(unset))
+    return lines
+
+
+def reproduce_script(args, changes, files, commands, cmd):
+    """Return a shell script that reproduces the run of --tool.
+
+    The script applies the env_changes CHANGES, enters the <tool> directory
+    of the current directory, creates FILES ((name, contents) pairs) there
+    and runs the shell COMMANDS, then the command CMD with the
+    --runtest-flags arguments. Arguments given to the script replace the
+    --runtest-flags ones.
+    """
+    tool = args.tool
+    default_args = shlex.split(args.runtest_flags)
+    lines = [
+        "#!/bin/sh",
+        "# Reproduces a run of run-baremetal-tests in the {} directory of the".format(tool),
+        "# current directory. Arguments replace the default extra arguments: {}"
+        .format(format_command(default_args) if default_args else "none"),
+    ]
+    if tool in PARALLEL_TESTSUITES and args.jobs > 1:
+        lines.append("# The tests run serially; the original run used -j {}.".format(args.jobs))
+    lines += [
+        "#",
+        "# Generated in {} by:".format(os.getcwd()),
+        "#   {}".format(format_command(args.command)),
+        "",
+        "set -e",
+    ]
+    lines += env_commands(changes)
+    lines += ["mkdir -p " + shlex.quote(tool), "cd " + shlex.quote(tool)]
+    for name, contents in files:
+        if HEREDOC_END in contents.splitlines():
+            die("cannot write {} as a here-document".format(name))
+        lines.append("cat > {} <<'{}'\n{}{}".format(name, HEREDOC_END, contents, HEREDOC_END))
+    lines += commands
+    if default_args:
+        lines += ["if [ $# -eq 0 ]; then",
+                  "    set -- " + format_command(default_args),
+                  "fi"]
+    lines.append("exec {} \"$@\"".format(format_command(cmd)))
     return "\n".join(lines) + "\n"
 
 
@@ -731,17 +846,19 @@ def touch_gcc_files(gcc_src):
         pass
 
 
-def prepare_workdir(testsuite, workdir, toolchain):
-    """Create files some testsuites expect in the build tree."""
+def prepare_commands(testsuite, toolchain):
+    """Return the commands that create files some testsuites expect in the
+    build tree. They are run in the work directory."""
     if testsuite == "ld":
         # The test plugins exist only in the ld build tree. With an empty
         # libtool file ld-plugin/plugin.exp skips them instead of failing.
-        write_file(os.path.join(workdir, "libldtestplug.la"), "")
-    elif testsuite == "newlib":
+        return [["touch", "libldtestplug.la"]]
+    if testsuite == "newlib":
         # Read by newlib.locale/UTF-8.exp through $objdir, which is the
         # current directory.
-        os.makedirs(os.path.join(workdir, "targ-include"))
-        shutil.copy(toolchain.newlib_h, os.path.join(workdir, "targ-include"))
+        return [["mkdir", "-p", "targ-include"],
+                ["cp", toolchain.newlib_h, "targ-include"]]
+    return []
 
 
 def run_single(workdir, cmd, env):
@@ -753,12 +870,12 @@ def run_single(workdir, cmd, env):
     subprocess.call(cmd, cwd=workdir, env=env)
 
 
-def run_parallel(testsuite, workdir, cmd, env, jobs, make_site_exp, gcc_src):
+def run_parallel(testsuite, workdir, cmd, env, jobs, site_exp_contents, gcc_src):
     """Run JOBS runtest processes for TESTSUITE and merge their results.
 
     The processes share the tests through GCC_RUNTEST_PARALLELIZE_DIR. Each
-    one runs in its own WORKDIR/<n> directory with a site.exp generated by
-    MAKE_SITE_EXP(directory); its output goes to runtest.out there.
+    one runs in its own WORKDIR/<n> directory with SITE_EXP_CONTENTS as
+    site.exp; its output goes to runtest.out there.
     """
     lockdir = os.path.join(workdir, "parallel")
     os.makedirs(lockdir)
@@ -771,7 +888,7 @@ def run_parallel(testsuite, workdir, cmd, env, jobs, make_site_exp, gcc_src):
         for index in range(1, jobs + 1):
             jobdir = os.path.join(workdir, str(index))
             os.makedirs(jobdir)
-            write_file(os.path.join(jobdir, "site.exp"), make_site_exp(jobdir))
+            write_file(os.path.join(jobdir, "site.exp"), site_exp_contents)
             output = open(os.path.join(jobdir, "runtest.out"), "w")
             jobdirs.append(jobdir)
             procs.append((subprocess.Popen(cmd, cwd=jobdir, env=env, stdout=output,
@@ -808,11 +925,12 @@ def merge_results(testsuite, workdir, jobdirs, gcc_src):
                 die("cannot merge {} files; see runtest.out in {}/*".format(name, workdir))
 
 
-def run_testsuite(args, toolchain, flags, env):
-    """Run the testsuite of --tool in a fresh work directory.
+def run_testsuite(args, toolchain, flags, changes):
+    """Run the testsuite of --tool in a fresh work directory with the
+    env_changes CHANGES.
 
-    Returns the work directory, which contains site.exp and, if the run
-    succeeded, the <tool>.sum and <tool>.log files.
+    Returns the work directory, which contains site.exp, reproduce.sh and,
+    if the run succeeded, the <tool>.sum and <tool>.log files.
     """
     testsuite = args.tool
     component, subdir = TESTSUITES[testsuite]
@@ -826,20 +944,24 @@ def run_testsuite(args, toolchain, flags, env):
         shutil.rmtree(workdir)
     os.makedirs(workdir)
 
-    def make_site_exp(tmpdir):
-        return site_exp(testsuite, srcdir, tmpdir, toolchain, src)
+    contents = site_exp(testsuite, srcdir, toolchain, src)
+    prepare = prepare_commands(testsuite, toolchain)
+    cmd = ["runtest", "--tool", testsuite,
+           "--target_board=" + target_board(args.board, flags)]
+    write_script(os.path.join(workdir, REPRODUCE_SCRIPT),
+                 reproduce_script(args, changes, [("site.exp", contents)],
+                                  [format_command(command) for command in prepare], cmd))
 
-    write_file(os.path.join(workdir, "site.exp"), make_site_exp(workdir))
-    prepare_workdir(testsuite, workdir, toolchain)
+    env = environment(changes)
+    write_file(os.path.join(workdir, "site.exp"), contents)
+    for command in prepare:
+        subprocess.check_call(command, cwd=workdir)
     if testsuite in ("gcc", "g++"):
         touch_gcc_files(src)
 
-    cmd = ["runtest", "--tool", testsuite,
-           "--target_board=" + target_board(args.board, flags)]
     cmd += shlex.split(args.runtest_flags)
-
     if testsuite in PARALLEL_TESTSUITES and args.jobs > 1:
-        run_parallel(testsuite, workdir, cmd, env, args.jobs, make_site_exp, src)
+        run_parallel(testsuite, workdir, cmd, env, args.jobs, contents, src)
     else:
         run_single(workdir, cmd, env)
 
@@ -904,10 +1026,10 @@ def picolibc_cross_file(board, toolchain, flags):
     return "\n".join(lines) + "\n"
 
 
-def run_checked(cmd, env, what):
-    """Run CMD and die with a message about WHAT if it fails."""
-    log("running {}".format(format_command(cmd)))
-    if subprocess.call(cmd, env=env) != 0:
+def run_checked(cmd, env, cwd, what):
+    """Run CMD in CWD and die with a message about WHAT if it fails."""
+    log("running {} in {}".format(format_command(cmd), cwd))
+    if subprocess.call(cmd, env=env, cwd=cwd) != 0:
         die("{} failed".format(what))
 
 
@@ -957,11 +1079,12 @@ def copy_meson_log(source, target):
                 dst.write(line)
 
 
-def run_picolibc(args, toolchain, flags, env):
-    """Build and run the Picolibc tests in a fresh work directory.
+def run_picolibc(args, toolchain, flags, changes):
+    """Build and run the Picolibc tests in a fresh work directory with the
+    env_changes CHANGES.
 
-    Returns the work directory, which contains cross.txt and, if the tests
-    ran, picolibc.sum and picolibc.log.
+    Returns the work directory, which contains cross.txt, reproduce.sh and,
+    if the tests ran, picolibc.sum and picolibc.log.
     """
     srcdir = source_dir(args, "picolibc")
     if not os.path.isfile(os.path.join(srcdir, "meson.build")):
@@ -971,26 +1094,33 @@ def run_picolibc(args, toolchain, flags, env):
     if os.path.isdir(workdir):
         shutil.rmtree(workdir)
     os.makedirs(workdir)
-    cross_file = os.path.join(workdir, "cross.txt")
-    write_file(cross_file, picolibc_cross_file(args.board, toolchain, flags))
 
-    builddir = os.path.join(workdir, "build")
-    setup = ["meson", "setup", builddir, srcdir, "--cross-file", cross_file,
+    # The commands are run in WORKDIR.
+    cross_file = picolibc_cross_file(args.board, toolchain, flags)
+    setup = ["meson", "setup", "build", srcdir, "--cross-file", "cross.txt",
              "-Dc_args=" + PICOLIBC_CFLAGS, "-Dcpp_args=" + PICOLIBC_CFLAGS]
     setup += PICOLIBC_OPTIONS + PICOLIBC_FAMILY_OPTIONS[toolchain.family]
-    run_checked(setup, env, "meson setup")
     # Ninja picks the number of build jobs itself.
-    run_checked(["meson", "compile", "-C", builddir], env, "building the Picolibc tests")
-
-    test = ["meson", "test", "-C", builddir,
+    compile_cmd = ["meson", "compile", "-C", "build"]
+    test = ["meson", "test", "-C", "build",
             "--num-processes", str(args.jobs),
             "--timeout-multiplier", str(PICOLIBC_TIMEOUT_MULTIPLIER)]
-    test += shlex.split(args.runtest_flags)
-    log("running {}".format(format_command(test)))
-    # The exit status is non-zero when a test fails.
-    subprocess.call(test, env=env)
+    write_script(os.path.join(workdir, REPRODUCE_SCRIPT),
+                 reproduce_script(args, changes, [("cross.txt", cross_file)],
+                                  ["[ -d build ] || " + format_command(setup),
+                                   format_command(compile_cmd)], test))
 
-    logdir = os.path.join(builddir, "meson-logs")
+    env = environment(changes)
+    write_file(os.path.join(workdir, "cross.txt"), cross_file)
+    run_checked(setup, env, workdir, "meson setup")
+    run_checked(compile_cmd, env, workdir, "building the Picolibc tests")
+
+    test += shlex.split(args.runtest_flags)
+    log("running {} in {}".format(format_command(test), workdir))
+    # The exit status is non-zero when a test fails.
+    subprocess.call(test, env=env, cwd=workdir)
+
+    logdir = os.path.join(workdir, "build", "meson-logs")
     json_log = os.path.join(logdir, "testlog.json")
     if os.path.isfile(json_log):
         board = target_board(args.board, flags)
@@ -1003,10 +1133,11 @@ def run_picolibc(args, toolchain, flags, env):
 
 
 def save_results(results_dir, testsuite, workdir):
-    """Copy the .sum, .log, site.exp and cross.txt files of WORKDIR to RESULTS_DIR.
+    """Copy the .sum, .log, site.exp, cross.txt and reproduce.sh files of
+    WORKDIR to RESULTS_DIR.
 
-    site.exp and cross.txt are saved as <testsuite>.site.exp and
-    <testsuite>.cross.txt. Missing files are skipped.
+    site.exp, cross.txt and reproduce.sh are saved as <testsuite>.site.exp,
+    <testsuite>.cross.txt and <testsuite>.sh. Missing files are skipped.
     """
     os.makedirs(results_dir, exist_ok=True)
     files = (
@@ -1014,6 +1145,7 @@ def save_results(results_dir, testsuite, workdir):
         (testsuite + ".log", testsuite + ".log"),
         ("site.exp", testsuite + ".site.exp"),
         ("cross.txt", testsuite + ".cross.txt"),
+        (REPRODUCE_SCRIPT, testsuite + ".sh"),
     )
     for name, target in files:
         path = os.path.join(workdir, name)
@@ -1029,16 +1161,16 @@ def main(argv):
     if args.tool in ("newlib", "picolibc") and toolchain.libc != args.tool:
         die("--tool={} requires a {} toolchain".format(args.tool, args.tool.capitalize()))
     flags = multilib_flags(args, toolchain)
-    env = make_env(args, toolchain)
+    changes = env_changes(args, toolchain)
     log("target {} ({}, {}), board {}".format(
         toolchain.triplet, toolchain.libc, args.oslib, target_board(args.board, flags)))
     if args.jobs > 1 and args.tool not in PARALLEL_TESTSUITES + ("picolibc",):
         log("--jobs is ignored for --tool={}".format(args.tool))
 
     if args.tool == "picolibc":
-        workdir = run_picolibc(args, toolchain, flags, env)
+        workdir = run_picolibc(args, toolchain, flags, changes)
     else:
-        workdir = run_testsuite(args, toolchain, flags, env)
+        workdir = run_testsuite(args, toolchain, flags, changes)
     save_results(args.results_dir, args.tool, workdir)
 
     summary = os.path.join(args.results_dir, args.tool + ".sum")

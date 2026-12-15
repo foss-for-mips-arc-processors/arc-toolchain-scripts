@@ -77,6 +77,10 @@ Meson in the non-nano configuration and run through
 - `<tool>.sum` and `<tool>.log` files (gcc, g++, binutils, gas, ld, gdb, newlib,
   picolibc) are written to `build-tests/results`. The Picolibc ones are
   generated from the Meson test log in the DejaGnu format.
+- `build-tests/results/<tool>.sh` reproduces a run without `make`: it sets the
+  environment and runs `runtest` (serially) or `meson` in the `<tool>`
+  directory of the current directory. Its arguments replace `RUNTESTFLAGS`, for
+  example `build-tests/results/gcc.sh dg.exp=<test>.c`.
 - `report` and `report-filtered` run the matching `check-*` targets first and
   then print the counts. `report` covers gcc, binutils, gdb and the configured libc.
   `report-filtered` covers gcc, binutils and, for `newlib`, newlib.

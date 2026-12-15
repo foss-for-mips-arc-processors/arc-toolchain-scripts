@@ -851,7 +851,8 @@ stamps/build-dejagnu: $(DEJAGNU_SRCDIR)
 
 # The testsuites are run against the installed toolchain by
 # scripts/run-baremetal-tests, as in the Jenkins jobs. <tool>.sum and
-# <tool>.log are saved in $(TEST_RESULTS_DIR).
+# <tool>.log are saved in $(TEST_RESULTS_DIR), with <tool>.sh, a shell script
+# that reproduces the run.
 #
 # CHECK_TARGET_CFLAGS: multilib flags separated by commas (e.g.
 #   -march=rv32imac,-mabi=ilp32), or no-flags for the compiler defaults.
