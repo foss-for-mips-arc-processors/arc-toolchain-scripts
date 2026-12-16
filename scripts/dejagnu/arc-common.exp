@@ -145,10 +145,29 @@ proc arc_get_free_port {} {
     return $port
 }
 
+# gdb-* boards poll for a GDB server with ss(8). Fail at board setup if it is
+# missing or broken instead of timing out silently.
+proc arc_require_ss { } {
+    global arc_ss_checked
+    if {[info exists arc_ss_checked]} {
+        return
+    }
+    set arc_ss_checked 1
+    if {[which ss] == 0} {
+        perror "gdb-* boards require ss(8) (iproute package); it is not in PATH"
+        exit 1
+    }
+    if {[catch {exec ss -ltn >@/dev/null 2>@/dev/null}]} {
+        perror "ss(8) is present but ss -ltn failed"
+        exit 1
+    }
+}
+
 # Wait (up to 20 s) until a GDB server listens on PORTNUM. Otherwise the
 # first "target remote" races with the server start-up and triggers a needless
 # reboot.  Do not probe by connecting: the servers accept one client only.
 proc arc_wait_for_port { portnum } {
+    arc_require_ss
     for {set i 0} {$i < 200} {incr i} {
         if {![catch {exec sh -c "ss -ltn | grep -q ':$portnum '"}]} {
             return 1

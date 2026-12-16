@@ -12,6 +12,8 @@ load_generic_config "gdb-comm"
 
 search_and_load_file "library file" "arc-common.exp" ${boards_dir}
 
+arc_require_ss
+
 # GDB tests require special treatment, they ignore "gdb-comm" configuration
 # unless "monitor" GDB test suite configuration is loaded.
 if {$tool == "gdb"} {
