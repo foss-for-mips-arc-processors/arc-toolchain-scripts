@@ -61,7 +61,7 @@ Options:
                         picolibc sources
   --NAME-src=DIR        NAME sources (default: <--src>/NAME), where NAME is
                         binutils, gcc, gdb, newlib or picolibc
-  --dejagnu=DIR         DejaGnu installation prefix (default: runtest from PATH)
+  --dejagnu-dir=DIR     DejaGnu installation prefix (default: runtest from PATH)
   --nsim-home-dir=DIR   nSIM installation, NSIM_HOME (default: nsimdrv from
                         PATH)
   --qemu-home-dir=DIR   QEMU installation prefix (default: QEMU from PATH)
@@ -119,7 +119,7 @@ gcc_src=
 gdb_src=
 newlib_src=
 picolibc_src=
-dejagnu=
+dejagnu_dir=
 nsim_home_dir=
 qemu_home_dir=
 runtest_flags=
@@ -146,7 +146,7 @@ parse_args() {
             --gdb-src=*) gdb_src=${1#*=} ;;
             --newlib-src=*) newlib_src=${1#*=} ;;
             --picolibc-src=*) picolibc_src=${1#*=} ;;
-            --dejagnu=*) dejagnu=${1#*=} ;;
+            --dejagnu-dir=*) dejagnu_dir=${1#*=} ;;
             --nsim-home-dir=*) nsim_home_dir=${1#*=} ;;
             --qemu-home-dir=*) qemu_home_dir=${1#*=} ;;
             --runtest-flags=*) runtest_flags=${1#*=} ;;
@@ -199,7 +199,7 @@ check_args() {
     fi
 
     for var in toolchain_dir results_dir work_dir src binutils_src gcc_src gdb_src \
-               newlib_src picolibc_src dejagnu nsim_home_dir qemu_home_dir; do
+               newlib_src picolibc_src dejagnu_dir nsim_home_dir qemu_home_dir; do
         if [ -n "${!var}" ]; then
             printf -v "$var" '%s' "$(realpath -ms -- "${!var}")"
         fi
@@ -435,8 +435,8 @@ set_path() {
         paths+=("$(dirname "$wrapper")")
     fi
     paths+=("$bindir")
-    if [ -n "$dejagnu" ]; then
-        paths+=("$dejagnu/bin")
+    if [ -n "$dejagnu_dir" ]; then
+        paths+=("$dejagnu_dir/bin")
     fi
     if [ -n "$nsim_home_dir" ]; then
         [ -x "$nsim_home_dir/bin/nsimdrv" ] || die "bin/nsimdrv not found in $nsim_home_dir"
@@ -471,7 +471,7 @@ set_environment() {
             die "nsimdrv not found"
         fi
     else
-        command -v runtest > /dev/null || die "runtest not found; use --dejagnu"
+        command -v runtest > /dev/null || die "runtest not found; use --dejagnu-dir"
         if [[ $board == *-nsim ]] && [ -z "${DEJAGNU_NSIM_EXE+set}" ] &&
            ! command -v nsimdrv > /dev/null; then
             die "nsimdrv not found; use --nsim-home-dir"
