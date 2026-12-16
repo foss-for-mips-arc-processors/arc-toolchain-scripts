@@ -157,7 +157,7 @@ proc arc_require_ss { } {
         perror "gdb-* boards require ss(8) (iproute package); it is not in PATH"
         exit 1
     }
-    if {[catch {exec ss -ltn >@/dev/null 2>@/dev/null}]} {
+    if {[catch {exec ss -ltn >& /dev/null}]} {
         perror "ss(8) is present but ss -ltn failed"
         exit 1
     }
