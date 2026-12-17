@@ -599,6 +599,21 @@ touch_gcc_files() {
 # Create the files some testsuites expect in the build tree.
 prepare_workdir() {
     case $tool in
+        gdb)
+            # crosstool-NG links GDB statically against a termcap-only ncurses
+            # without an 'ansi' fallback, while GDB's TUI harness sets
+            # TERM=ansi. Provide a termcap file from the host terminfo database
+            # if TERMCAP is not set.
+            if [ -z "${TERMCAP:-}" ] && command -v infocmp > /dev/null; then
+                local termcap=$workdir/termcap term
+                for term in ansi ansiw ansis xterm-256color vt100 dumb; do
+                    infocmp -C "$term" 2>/dev/null || true
+                done > "$termcap"
+                if [ -s "$termcap" ]; then
+                    export TERMCAP=$termcap
+                fi
+            fi
+            ;;
         ld)
             # The test plugins exist only in the ld build tree. With an empty
             # libtool file ld-plugin/plugin.exp skips them instead of failing.
