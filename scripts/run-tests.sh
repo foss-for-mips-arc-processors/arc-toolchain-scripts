@@ -408,9 +408,11 @@ set_board_env() {
             ;;
     esac
 
-    # Picolibc for ARCv2 does not fully support small data.
-    if [ "$libc" = picolibc ] && is_arc_classic; then
-        export DEJAGNU_CFLAGS=-mno-sdata
+    # Picolibc for ARCv2 does not fully support small data. The GDB
+    # testsuite also builds programs with more small-data objects than the
+    # ARC small-data relocation range can hold.
+    if is_arc_classic && { [ "$libc" = picolibc ] || [ "$tool" = gdb ]; }; then
+        export DEJAGNU_CFLAGS="${DEJAGNU_CFLAGS:+$DEJAGNU_CFLAGS }-mno-sdata"
     fi
 }
 
