@@ -56,6 +56,10 @@ proc check_target_riscv64 { } {
     return [check_target_arc {#define __riscv_xlen 64\M}]
 }
 
+proc check_target_riscv_unaligned { } {
+    return [check_target_arc {#define __riscv_misaligned_(fast|slow) 1\M}]
+}
+
 # Return the list of RISC-V extensions enabled by the compiler flags, e.g.
 # {i m a f d c zicsr zifencei ...}. Extension macros are the __riscv_<ext>
 # defines with a version value (e.g. __riscv_m 2000000); other __riscv_*

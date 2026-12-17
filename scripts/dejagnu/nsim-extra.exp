@@ -253,9 +253,12 @@ proc nsim_riscv_flags {} {
         lappend exts zicsr
     }
 
+    set unaligned [check_target_riscv_unaligned]
+
     return [list \
                 -p nsim_isa_family=$family \
                 -p nsim_isa_ext=-all.[join $exts .] \
+                -p nsim_isa_unaligned_option=$unaligned \
                 -p nsim_semihosting=1 \
                 -p enable_exceptions=1]
 }

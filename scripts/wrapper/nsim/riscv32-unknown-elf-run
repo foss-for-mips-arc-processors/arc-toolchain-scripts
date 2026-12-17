@@ -53,6 +53,7 @@ logging.basicConfig(format="%(levelname)s: %(message)s", level=logging.ERROR)
 # Attribute tags (include/elf/riscv.h).
 TAG_FILE = 1
 TAG_RISCV_ARCH = 5
+TAG_RISCV_UNALIGNED_ACCESS = 6
 
 NSIM_EXT_ALLOWED = frozenset({
     "i", "m", "a", "f", "d", "c", "e", "h", "s", "u", "v",
@@ -135,7 +136,7 @@ def parse_riscv_attributes(data, byteorder):
     return attrs
 
 
-def read_arch_string(path):
+def read_riscv_attributes(path):
     try:
         f = open(path, "rb")
     except OSError as e:
@@ -153,8 +154,7 @@ def read_arch_string(path):
         data = sec.data()
         byteorder = "little" if elffile.little_endian else "big"
 
-    attrs = parse_riscv_attributes(data, byteorder)
-    return attrs.get(TAG_RISCV_ARCH, "")
+    return parse_riscv_attributes(data, byteorder)
 
 
 def main():
@@ -173,16 +173,19 @@ def main():
 
     logging.debug("trying to open %s", args.binary)
     try:
-        arch_string = read_arch_string(args.binary)
+        attrs = read_riscv_attributes(args.binary)
     except (RuntimeError, IndexError, ValueError) as e:
         logging.error("%s", e)
         return 1
 
+    arch_string = attrs.get(TAG_RISCV_ARCH, "")
     if arch_string == "":
         logging.error("cannot find arch string in headers")
         return 1
 
+    unaligned_access = 1 if attrs.get(TAG_RISCV_UNALIGNED_ACCESS, 0) else 0
     logging.debug("found arch string in headers: %s", arch_string)
+    logging.debug("unaligned access: %d", unaligned_access)
 
     isa_family = isa_family_from_arch_string(arch_string)
     logging.debug("parsed ISA family: %s", isa_family)
@@ -200,6 +203,8 @@ def main():
         "nsim_isa_family=" + isa_family,
         "-p",
         "nsim_isa_ext=" + nsim_isa_ext,
+        "-p",
+        "nsim_isa_unaligned_option=%d" % unaligned_access,
         "-p",
         "nsim_semihosting=1",
         "-p",
