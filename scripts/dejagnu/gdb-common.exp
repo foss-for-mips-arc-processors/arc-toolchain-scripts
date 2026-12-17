@@ -16,8 +16,40 @@ arc_require_ss
 
 # GDB tests require special treatment, they ignore "gdb-comm" configuration
 # unless "monitor" GDB test suite configuration is loaded.
+#
+# monitor.exp overrides gdb_load to connect to the remote target and download
+# the binary immediately during clean_restart, before the test runs. That
+# leaves GDB stopped at __start (crt0.S, language asm) with crt0's symtab
+# expanded, breaking pre-run type/language/symtab tests and causing every
+# runto_main to connect and load twice. Defer target connection and download
+# to gdb_reload instead (as recommended by lib/gdb.exp).
 if {$tool == "gdb"} {
     load_lib "../config/monitor.exp"
+
+    if {[info procs monitor_gdb_load] eq ""} {
+        rename gdb_load monitor_gdb_load
+
+        # Only execute "file" command on a binary
+        proc gdb_load { arg } {
+            if { $arg != "" } {
+                return [gdb_file_cmd $arg]
+            } else {
+                return 0
+            }
+        }
+
+        # Load the binary to the target after "file" command
+        proc gdb_reload { {inferior_args {}} } {
+            global last_loaded_file last_gdb_file
+            if {[info exists last_loaded_file]} {
+                # The test was opened by GDB through gdb_file_cmd
+                return [monitor_gdb_load $last_loaded_file]
+            } else {
+                unset -nocomplain last_gdb_file
+                return [monitor_gdb_load ""]
+            }
+        }
+    }
 }
 
 # Multilib flags come with the board variant (e.g. gdb-qemu/-mcpu=hs5x).
