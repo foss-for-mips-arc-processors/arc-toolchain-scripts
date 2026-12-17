@@ -15,11 +15,24 @@ proc nsim_hostlink_p {} {
                   && $::env(DEJAGNU_NSIM_HOSTLINK) ne "0"}]
 }
 
+# The GDB testsuite and DejaGnu sometimes leave the global board name as the
+# base name (gdb-nsim) after a reboot attempt. nSIM state is stored on the
+# full board name, including the multilib suffix.
+proc nsim_target_board {} {
+    global board
+    set name ""
+    if {![catch {target_info name} name] && $name ne ""} {
+        set board $name
+    }
+    return $board
+}
+
 # Close the connection to nSIM, which should then die.
 proc nsim_close {} {
     global board_info board
     global errorInfo
 
+    nsim_target_board
     verbose "nsim_close" 3
 
     # Close nSIM if it is running
@@ -43,12 +56,21 @@ proc nsim_open { portnum } {
     global board_info board
     verbose "nsim_open $portnum" 3
 
+    nsim_target_board
+
+    set nsim_exe [board_info $board nsim_exe]
+    set nsim_flags [board_info $board nsim_flags]
+    if {$nsim_exe eq ""} {
+        perror "nsim_open: nSIM is not configured for board $board"
+        return
+    }
+
     # Close any existing nSIM, then spawn a new one, saving its spawn_id and
     # portnum and setting the netport. nSIM output is redirected to /dev/null
     # through a shell: nobody reads it and a full pty buffer blocks nSIM.
     nsim_close
 
-    spawn sh -c "[board_info $board nsim_exe] -port $portnum [board_info $board nsim_flags] >/dev/null 2>/dev/null"
+    spawn sh -c "$nsim_exe -port $portnum $nsim_flags >/dev/null 2>/dev/null"
 
     unset_board_info nsim_id
     set_board_info nsim_id $spawn_id
@@ -272,10 +294,7 @@ proc nsim_create_flags { {mode gdb} } {
 # the GDB testsuite calls gdb_init once per test file and documents it as
 # overridable from a board file.
 proc gdb_init { args } {
-    global board
-    if {![info exists board]} {
-        set board [target_info name]
-    }
+    nsim_target_board
     if {[target_info exists nsim_port]} {
         nsim_open [target_info nsim_port]
     }
@@ -294,10 +313,7 @@ proc gdb-nsim_reboot { connhost args } {
     global board_info board env
     verbose "gdb-nsim_reboot $connhost $args" 3
 
-    # Do we have board?
-    if {![info exists board]} {
-        set board $connhost
-    }
+    nsim_target_board
 
     # GDB testsuite has an unfortunate trait - it reboots target after
     # recording TCP port involved. As a result if we would try to generate new
