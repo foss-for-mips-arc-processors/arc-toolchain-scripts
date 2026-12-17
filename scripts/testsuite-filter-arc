@@ -25,7 +25,7 @@ def read_file(file_path):
     if not os.path.isfile(file_path):
         print(f"Error: {file_path} is not a valid file.")
         sys.exit(1)
-    with open(file_path) as f:
+    with open(file_path, encoding="utf-8", errors="replace") as f:
         return f.read()
 
 
@@ -39,7 +39,7 @@ def read_allowlist_log(file_path):
         return []
 
     tests = []
-    with open(file_path) as f:
+    with open(file_path, encoding="utf-8", errors="replace") as f:
         for line in f:
             line = line.strip()
             # Skip comments and empty lines

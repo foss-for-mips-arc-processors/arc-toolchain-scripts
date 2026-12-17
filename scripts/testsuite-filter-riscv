@@ -169,7 +169,7 @@ def read_white_lists(white_list_files, is_gcc):
     else:
         white_lists = set()
     for fname in white_list_files:
-        with open(fname) as f:
+        with open(fname, encoding="utf-8", errors="replace") as f:
             content = f.readlines()
             for l in content:
                 l = l.strip()
@@ -198,7 +198,7 @@ def read_white_lists(white_list_files, is_gcc):
 def read_sum(sum_files):
     unexpected_results = dict()
     for sum_file in sum_files:
-        with open(sum_file) as f:
+        with open(sum_file, encoding="utf-8", errors="replace") as f:
             content = f.readlines()
             current_target = None
             variations = []
