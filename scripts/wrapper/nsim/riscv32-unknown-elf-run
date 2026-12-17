@@ -30,12 +30,29 @@
 
 import argparse
 import logging
+import os
 import re
-import shutil
 import subprocess
 import sys
 
+try:
+    import elftools.common.exceptions
+    import elftools.elf.elffile
+except ImportError:
+    sys.stderr.write(
+        "%s requires pyelftools.\n"
+        "Install with:\n"
+        "  pip3 install -r requirements.txt\n"
+        "or:\n"
+        "  sudo apt-get install python3-pyelftools\n" % os.path.basename(sys.argv[0])
+    )
+    sys.exit(1)
+
 logging.basicConfig(format="%(levelname)s: %(message)s", level=logging.ERROR)
+
+# Attribute tags (include/elf/riscv.h).
+TAG_FILE = 1
+TAG_RISCV_ARCH = 5
 
 NSIM_EXT_ALLOWED = frozenset({
     "i", "m", "a", "f", "d", "c", "e", "h", "s", "u", "v",
@@ -73,6 +90,73 @@ def filter_nsim_extensions(extensions):
     return [ext.lower() for ext in extensions if ext.lower() in NSIM_EXT_ALLOWED]
 
 
+def read_uleb128(data, pos):
+    value = 0
+    shift = 0
+    while True:
+        byte = data[pos]
+        pos += 1
+        value |= (byte & 0x7f) << shift
+        shift += 7
+        if not byte & 0x80:
+            return value, pos
+
+
+def read_string(data, pos):
+    end = data.index(b"\0", pos)
+    return data[pos:end].decode(), end + 1
+
+
+def parse_riscv_attributes(data, byteorder):
+    """Return {tag: value} of the file attributes of the "riscv" vendor."""
+    if not data or data[0] != ord("A"):
+        raise RuntimeError("unknown .riscv.attributes format")
+
+    attrs = {}
+    pos = 1
+    while pos < len(data):
+        section_end = pos + int.from_bytes(data[pos:pos + 4], byteorder)
+        vendor, sub = read_string(data, pos + 4)
+        while vendor == "riscv" and sub < section_end:
+            sub_start = sub
+            tag, sub = read_uleb128(data, sub)
+            sub_end = sub_start + int.from_bytes(data[sub:sub + 4], byteorder)
+            sub += 4
+            while tag == TAG_FILE and sub < sub_end:
+                attr, sub = read_uleb128(data, sub)
+                # riscv_elf_obj_attrs_arg_type in bfd/elfnn-riscv.c:
+                # odd tags are NUL-terminated strings, even tags are ULEB128.
+                if attr & 1 != 0:
+                    attrs[attr], sub = read_string(data, sub)
+                else:
+                    attrs[attr], sub = read_uleb128(data, sub)
+            sub = sub_end
+        pos = section_end
+    return attrs
+
+
+def read_arch_string(path):
+    try:
+        f = open(path, "rb")
+    except OSError as e:
+        raise RuntimeError("cannot open %s: %s" % (path, e.strerror))
+
+    with f:
+        try:
+            elffile = elftools.elf.elffile.ELFFile(f)
+        except elftools.common.exceptions.ELFError:
+            raise RuntimeError("%s is not an ELF file" % path)
+
+        sec = elffile.get_section_by_name(".riscv.attributes")
+        if not sec:
+            raise RuntimeError(".riscv.attributes section not found")
+        data = sec.data()
+        byteorder = "little" if elffile.little_endian else "big"
+
+    attrs = parse_riscv_attributes(data, byteorder)
+    return attrs.get(TAG_RISCV_ARCH, "")
+
+
 def main():
     parser = argparse.ArgumentParser(prog="run-riscv-nsim", description="Execute a RISC-V binary in nSIM.")
     parser.add_argument("--debug", action="store_true", help="Enable debugging messages")
@@ -87,42 +171,22 @@ def main():
     if args.args is not None:
         arguments.extend(args.args.split())
 
-    if shutil.which("readelf") is None:
-        logging.error("readelf is not found in PATH")
+    logging.debug("trying to open %s", args.binary)
+    try:
+        arch_string = read_arch_string(args.binary)
+    except (RuntimeError, IndexError, ValueError) as e:
+        logging.error("%s", e)
         return 1
 
-    # Get readelf version. Output format differs for LLVM and GNU.
-    readelf_version = subprocess.check_output(["readelf", "--version"], stderr=subprocess.STDOUT).decode()
-    logging.debug("readelf --version: %s", readelf_version.splitlines()[0])
-
-    logging.debug("trying to open %s", args.binary)
-    readelf_arch_specific = subprocess.check_output(
-        ["readelf", "--arch-specific", args.binary], stderr=subprocess.STDOUT
-    ).decode()
-
-    # Get RISC-V arch string from readelf output
-    readelf_arch_string = ""
-    for line in readelf_arch_specific.splitlines():
-        line = line.strip()
-        if "LLVM" in readelf_version:
-            if line.startswith("Value: rv"):
-                readelf_arch_string = line.split()[1].strip()
-                break
-        else:
-            # For GNU we need to remove surrounding quotes
-            if line.startswith("Tag_RISCV_arch"):
-                readelf_arch_string = line.split()[1].strip()[1:-1]
-                break
-
-    if readelf_arch_string == "":
+    if arch_string == "":
         logging.error("cannot find arch string in headers")
         return 1
 
-    logging.debug("found arch string in headers: %s", readelf_arch_string)
+    logging.debug("found arch string in headers: %s", arch_string)
 
-    isa_family = isa_family_from_arch_string(readelf_arch_string)
+    isa_family = isa_family_from_arch_string(arch_string)
     logging.debug("parsed ISA family: %s", isa_family)
-    extensions = extensions_from_arch_string(readelf_arch_string)
+    extensions = extensions_from_arch_string(arch_string)
     logging.debug("parsed extensions: %s", str(extensions))
     extensions = filter_nsim_extensions(extensions)
     logging.debug("filtered extensions for nSIM: %s", str(extensions))
