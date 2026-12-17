@@ -75,12 +75,12 @@ def filter_nsim_extensions(extensions):
 
 def main():
     parser = argparse.ArgumentParser(prog="run-riscv-nsim", description="Execute a RISC-V binary in nSIM.")
-    parser.add_argument("--debug", action=argparse.BooleanOptionalAction, help="Enable debugging messages")
+    parser.add_argument("--debug", action="store_true", help="Enable debugging messages")
     parser.add_argument("--args", help="Command line arguments for an application")
     parser.add_argument("binary", help="A binary file to execute in nSIM")
     args = parser.parse_args()
 
-    if args.debug is not None:
+    if args.debug:
         logging.getLogger().setLevel(logging.DEBUG)
 
     arguments = []
