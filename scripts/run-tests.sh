@@ -656,6 +656,9 @@ prepare_workdir() {
             # host tools if unset, which fail on cross-target ELF binaries.
             export OBJCOPY="$bindir/$triplet-objcopy"
             export READELF="$bindir/$triplet-readelf"
+            # gdb.base/style.exp runs "set data-directory Makefile" expecting
+            # a regular file named Makefile in the testsuite build directory.
+            touch "$workdir/Makefile"
             ;;
         ld)
             # The test plugins exist only in the ld build tree. With an empty
