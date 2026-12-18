@@ -55,6 +55,12 @@ proc qemu_create_flags {} {
             set bin qemu-system-riscv32
         }
         set cpu [qemu_riscv_cpu [riscv_target_extensions]]
+    } elseif {[check_target_arc "__BIG_ENDIAN__"]} {
+        perror "Big-endian ARC is not supported by QEMU"
+        exit 1
+    } elseif {[check_target_quarkse_em] || [check_target_quarkse2_em]} {
+        perror "Unsupported CPU configuration for QEMU"
+        exit 1
     } elseif {[check_target_arcem]} {
         set bin qemu-system-arc
         set cpu arcem,enable-exceptions=false
