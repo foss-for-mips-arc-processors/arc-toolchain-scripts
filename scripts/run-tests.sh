@@ -379,11 +379,12 @@ set_board_env() {
             ;;
         arc/picolibc/semihost)
             export DEJAGNU_CFLAGS=
-            export DEJAGNU_LDFLAGS="-specs=picolibcpp.specs --crt0=semihost --oslib=semihost -Wl,--no-warn-rwx-segments"
+            # Move flash off 0x0 so __weak_vector_table does not alias NULL.
+            export DEJAGNU_LDFLAGS="-specs=picolibcpp.specs --crt0=semihost --oslib=semihost -Wl,--no-warn-rwx-segments -Wl,-defsym=__flash=0x1000"
             ;;
         arc/picolibc/hostlink)
             export DEJAGNU_CFLAGS=
-            export DEJAGNU_LDFLAGS="-specs=picolibcpp.specs --crt0=hl --oslib=hl -Wl,--no-warn-rwx-segments"
+            export DEJAGNU_LDFLAGS="-specs=picolibcpp.specs --crt0=hl --oslib=hl -Wl,--no-warn-rwx-segments -Wl,-defsym=__flash=0x1000"
             export DEJAGNU_NSIM_HOSTLINK=1
             ;;
         riscv/newlib/semihost)
