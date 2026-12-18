@@ -166,6 +166,21 @@ if {$tool == "gdb"} {
             return $res
         }
     }
+
+    # default_gdb_init resets Expect's match_max to 65536, which is too small
+    # for "mt print objfiles" on statically-linked Picolibc binaries with full
+    # libc debug info (e.g. gdb.dwarf2/gdb-index.exp).
+    if {[info procs arc_orig_gdb_spawn] eq ""} {
+        rename gdb_spawn arc_orig_gdb_spawn
+        proc gdb_spawn { } {
+            set res [arc_orig_gdb_spawn]
+            if {$res == 0} {
+                global gdb_spawn_id
+                match_max -i $gdb_spawn_id 1048576
+            }
+            return $res
+        }
+    }
 }
 
 # Multilib flags come with the board variant (e.g. gdb-qemu/-mcpu=hs5x).
