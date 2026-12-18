@@ -613,6 +613,10 @@ prepare_workdir() {
                     export TERMCAP=$termcap
                 fi
             fi
+            # gdb/contrib/gdb-add-index.sh defaults OBJCOPY and READELF to the
+            # host tools if unset, which fail on cross-target ELF binaries.
+            export OBJCOPY="$bindir/$triplet-objcopy"
+            export READELF="$bindir/$triplet-readelf"
             ;;
         ld)
             # The test plugins exist only in the ld build tree. With an empty
