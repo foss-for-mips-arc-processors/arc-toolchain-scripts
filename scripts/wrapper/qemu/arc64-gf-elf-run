@@ -1,1 +1,235 @@
-arc64-elf-run
+#!/usr/bin/env python3
+"""Run an ARC baremetal ELF file on QEMU (system mode).
+
+Selects the QEMU executable and -cpu option from the .ARC.attributes section
+of the ELF file and runs QEMU with semihosting enabled.
+
+ARCv3 (HS5x, HS6x) options are selected by Tag_ARC_CPU_name; ARCv2 (ARC EM,
+ARC HS) options are selected by Tag_ARC_CPU_base. ARC600/ARC700, QuarkSE EM
+and big-endian ARC are not supported by QEMU.
+
+Set QEMU_RUN_DRY=1 to print the QEMU command line instead of running it.
+"""
+
+import os
+import shlex
+import subprocess
+import sys
+
+try:
+    import elftools.common.exceptions
+    import elftools.elf.elffile
+except ImportError:
+    sys.stderr.write(
+        "%s requires pyelftools.\n"
+        "Install with:\n"
+        "  pip3 install -r requirements.txt\n"
+        "or:\n"
+        "  sudo apt-get install python3-pyelftools\n" % os.path.basename(sys.argv[0])
+    )
+    sys.exit(1)
+
+# Tag_ARC_CPU_base values (include/elf/arc.h).
+TAG_CPU_ARCEM = 3
+TAG_CPU_ARCHS = 4
+
+# Attribute tags (include/elf/arc.h).
+TAG_FILE = 1
+TAG_ARC_CPU_BASE = 5
+TAG_ARC_CPU_NAME = 7
+TAG_ARC_ISA_CONFIG = 16
+TAG_ARC_ISA_APEX = 17
+TAG_ARC_ISA_MPY_OPTION = 18
+
+ARC_V3_QEMU = {
+    "hs58": ("qemu-system-arc32", "hs5x,enable-exceptions=false"),
+    "hs5x": ("qemu-system-arc32", "hs5x,enable-exceptions=false"),
+    "hs68": ("qemu-system-arc64", "hs6x,enable-exceptions=false"),
+    "hs6x": ("qemu-system-arc64", "hs6x,enable-exceptions=false"),
+}
+
+
+def get_qemu_target(attrs, big_endian=False):
+    if big_endian:
+        raise RuntimeError("big-endian ARC is not supported by QEMU")
+
+    base = attrs.get(TAG_ARC_CPU_BASE, 0)
+    cpu_name = attrs.get(TAG_ARC_CPU_NAME)
+    isa_config = attrs.get(TAG_ARC_ISA_CONFIG, "")
+
+    if "QUARK" in isa_config:
+        raise RuntimeError("unsupported CPU %r for QEMU" % cpu_name)
+    if base == TAG_CPU_ARCEM:
+        return "qemu-system-arc", "arcem,enable-exceptions=false"
+    if base == TAG_CPU_ARCHS:
+        return "qemu-system-arc", "archs,enable-exceptions=false"
+    if cpu_name in ARC_V3_QEMU:
+        return ARC_V3_QEMU[cpu_name]
+
+    raise RuntimeError("unsupported CPU %r for QEMU" % cpu_name)
+
+
+def read_uleb128(data, pos):
+    value = 0
+    shift = 0
+    while True:
+        byte = data[pos]
+        pos += 1
+        value |= (byte & 0x7f) << shift
+        shift += 7
+        if not byte & 0x80:
+            return value, pos
+
+
+def read_string(data, pos):
+    end = data.index(b"\0", pos)
+    return data[pos:end].decode(), end + 1
+
+
+def is_string_tag(tag):
+    # elfNN_arc_obj_attrs_arg_type in bfd/elfNN-arc.c.
+    if tag in (TAG_ARC_CPU_NAME, TAG_ARC_ISA_CONFIG, TAG_ARC_ISA_APEX):
+        return True
+    if tag <= TAG_ARC_ISA_MPY_OPTION:
+        return False
+    return tag & 1 != 0
+
+
+def parse_arc_attributes(data, byteorder):
+    """Return {tag: value} of the file attributes of the "ARC" vendor."""
+    if not data or data[0] != ord("A"):
+        raise RuntimeError("unknown .ARC.attributes format")
+
+    attrs = {}
+    pos = 1
+    while pos < len(data):
+        section_end = pos + int.from_bytes(data[pos:pos + 4], byteorder)
+        vendor, sub = read_string(data, pos + 4)
+        while vendor == "ARC" and sub < section_end:
+            sub_start = sub
+            tag, sub = read_uleb128(data, sub)
+            sub_end = sub_start + int.from_bytes(data[sub:sub + 4], byteorder)
+            sub += 4
+            while tag == TAG_FILE and sub < sub_end:
+                attr, sub = read_uleb128(data, sub)
+                if is_string_tag(attr):
+                    attrs[attr], sub = read_string(data, sub)
+                else:
+                    attrs[attr], sub = read_uleb128(data, sub)
+            sub = sub_end
+        pos = section_end
+    return attrs
+
+
+def get_arc_attributes_and_endian(path):
+    try:
+        f = open(path, "rb")
+    except OSError as e:
+        raise RuntimeError("cannot open %s: %s" % (path, e.strerror))
+
+    with f:
+        try:
+            elffile = elftools.elf.elffile.ELFFile(f)
+        except elftools.common.exceptions.ELFError:
+            raise RuntimeError("%s is not an ELF file" % path)
+
+        sec = elffile.get_section_by_name(".ARC.attributes")
+        if not sec:
+            raise RuntimeError(".ARC.attributes section not found")
+        data = sec.data()
+        elf_big_endian = not elffile.little_endian
+
+    byteorder = "big" if elf_big_endian else "little"
+    return parse_arc_attributes(data, byteorder), elf_big_endian
+
+
+def parse_cli(argv):
+    prog = os.path.basename(argv[0])
+    idx = 1
+    qemu_args = []
+    while idx < len(argv) and argv[idx].startswith("-Wq,"):
+        qemu_args.append(argv[idx][4:])
+        idx += 1
+
+    if idx >= len(argv):
+        sys.stderr.write(
+            "usage: %s [-Wq,OPT...] ELF-FILE [--stdin STR] [--args STR] [QEMU-ARGS...]\n" % prog
+        )
+        return None
+
+    elf_path = argv[idx]
+    idx += 1
+    stdin_data = None
+    semi_args = None
+    while idx < len(argv):
+        if argv[idx] == "--stdin":
+            if idx + 1 >= len(argv):
+                sys.stderr.write("%s: --stdin requires an argument\n" % prog)
+                return None
+            stdin_data = argv[idx + 1]
+            idx += 2
+        elif argv[idx] == "--args":
+            if idx + 1 >= len(argv):
+                sys.stderr.write("%s: --args requires an argument\n" % prog)
+                return None
+            semi_args = argv[idx + 1]
+            idx += 2
+        else:
+            break
+
+    return elf_path, qemu_args, stdin_data, semi_args, argv[idx:]
+
+
+def main(argv):
+    parsed = parse_cli(argv)
+    if parsed is None:
+        return 1
+    elf_path, qemu_args, stdin_data, semi_args, rest_args = parsed
+
+    try:
+        attrs, elf_big_endian = get_arc_attributes_and_endian(elf_path)
+        big_endian = "arceb" in os.path.basename(argv[0]) or elf_big_endian
+        qemu_bin, qemu_cpu = get_qemu_target(attrs, big_endian)
+    except (RuntimeError, IndexError, ValueError) as e:
+        sys.stderr.write("%s: %s: %s\n" % (os.path.basename(argv[0]), elf_path, e))
+        return 1
+
+    if semi_args is not None:
+        semi_parts = ["enable=on"]
+        for item in ["program-name"] + semi_args.split():
+            semi_parts.append("arg=" + item.replace(",", ",,"))
+        semi_opts = ["-semihosting-config", ",".join(semi_parts)]
+    else:
+        semi_opts = ["-semihosting"]
+
+    cmd = [
+        qemu_bin,
+        "-cpu", qemu_cpu,
+        "-M", "arc-sim",
+        "-nographic",
+        "-no-reboot",
+        "-monitor", "none",
+    ] + semi_opts + qemu_args + ["-kernel", elf_path] + rest_args
+
+    if os.environ.get("QEMU_RUN_DRY"):
+        print(" ".join(shlex.quote(a) for a in cmd))
+        return 0
+
+    if stdin_data is not None:
+        try:
+            proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
+        except OSError as e:
+            sys.stderr.write("%s: cannot execute %s: %s\n" % (os.path.basename(argv[0]), cmd[0], e.strerror))
+            return 1
+        proc.communicate((stdin_data + "\n").encode())
+        return proc.returncode
+
+    try:
+        os.execvp(cmd[0], cmd)
+    except OSError as e:
+        sys.stderr.write("%s: cannot execute %s: %s\n" % (os.path.basename(argv[0]), cmd[0], e.strerror))
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
