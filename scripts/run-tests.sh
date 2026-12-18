@@ -43,8 +43,8 @@ PICOLIBC_CFLAGS="-ffunction-sections -fno-common -ftls-model=local-exec"
 
 usage() {
     cat <<'EOF'
-Usage: run-tests.sh --tool=TOOL --toolchain-dir=DIR --board=BOARD
-                    --results-dir=DIR [options]
+Usage: run-tests.sh --tool=TOOL --toolchain-dir=DIR --simulator=SIM
+                    --mode=MODE --results-dir=DIR [options]
 
 Run a testsuite against an installed baremetal or RISC-V Linux toolchain.
 
@@ -52,9 +52,10 @@ Options:
   --tool=TOOL           binutils, gas, ld, gcc, g++, libstdc++, gdb, newlib
                         (Newlib toolchains) or picolibc (Picolibc toolchains)
   --toolchain-dir=DIR   toolchain installation prefix
-  --board=BOARD         sim-nsim or sim-qemu (baremetal toolchains),
-                        sim-general (Linux toolchains); gdb-nsim or gdb-qemu
-                        for gdb (baremetal toolchains)
+  --simulator=SIM       nsim or qemu
+  --mode=MODE           dejagnu (sim-nsim or sim-qemu board), wrapper
+                        (sim-general board or Meson with a simulator wrapper)
+                        or gdb (gdb-nsim or gdb-qemu board, for gdb)
   --results-dir=DIR     where to save the results
   --work-dir=DIR        where to run the testsuites (default: ./work)
   --src=DIR             directory with the binutils, gcc, gdb, newlib and
@@ -68,8 +69,9 @@ Options:
   --runtest-flags=ARGS  extra runtest arguments, e.g. 'execute.exp=2000*';
                         extra 'meson test' arguments for picolibc
   -j N, --jobs=N        parallel jobs for gcc, g++, libstdc++ and picolibc
-  --oslib=OSLIB         semihost (default) or hostlink (ARC on nSIM only);
-                        baremetal toolchains only
+  --oslib=OSLIB         semihost (default) or hostlink (ARC with
+                        --simulator=nsim --mode=dejagnu only); baremetal
+                        toolchains only
 
 Multilib options (they must select a multilib of the toolchain unless they are
 the compiler defaults):
@@ -84,11 +86,13 @@ the compiler defaults):
 Toolchains are baremetal or Linux (glibc), as the target triplet tells.
 
 DejaGnu testsuites are run out of the source tree with a generated site.exp
-and the boards of scripts/dejagnu. The sim-general board runs Linux programs
-on user-mode QEMU through scripts/wrapper/qemu/<triplet>-run.
+and the boards of scripts/dejagnu. --mode=wrapper runs programs on the
+sim-general board through scripts/wrapper/{nsim,qemu}/<triplet>-run (user-mode
+QEMU for Linux toolchains).
 
 The Picolibc tests are built with Meson from the Picolibc sources and run by
-"meson test" through the scripts/wrapper/{nsim,qemu}/<triplet>-run wrappers.
+"meson test" through the scripts/wrapper/{nsim,qemu}/<triplet>-run wrappers
+(--mode=wrapper).
 
 --results-dir receives <tool>.sum, <tool>.log and <tool>.site.exp, or
 picolibc.sum (made from the Meson results), picolibc.log and
@@ -110,6 +114,8 @@ die() {
 
 tool=
 toolchain_dir=
+simulator=
+mode=
 board=
 results_dir=
 work_dir=work
@@ -137,7 +143,8 @@ parse_args() {
         case $1 in
             --tool=*) tool=${1#*=} ;;
             --toolchain-dir=*) toolchain_dir=${1#*=} ;;
-            --board=*) board=${1#*=} ;;
+            --simulator=*) simulator=${1#*=} ;;
+            --mode=*) mode=${1#*=} ;;
             --results-dir=*) results_dir=${1#*=} ;;
             --work-dir=*) work_dir=${1#*=} ;;
             --src=*) src=${1#*=} ;;
@@ -170,7 +177,7 @@ parse_args() {
 check_args() {
     local option var
 
-    for option in tool toolchain-dir board results-dir; do
+    for option in tool toolchain-dir simulator mode results-dir; do
         var=${option//-/_}
         [ -n "${!var}" ] || die "--$option is required"
     done
@@ -179,20 +186,29 @@ check_args() {
         binutils|gas|ld|gcc|g++|libstdc++|gdb|newlib|picolibc) ;;
         *) die "unknown tool '$tool'" ;;
     esac
-    case $board in
-        sim-nsim|sim-qemu|sim-general|gdb-nsim|gdb-qemu) ;;
-        *) die "unknown board '$board'" ;;
+    case $simulator in
+        nsim|qemu) ;;
+        *) die "unknown simulator '$simulator'" ;;
+    esac
+    case $mode in
+        dejagnu) board=sim-$simulator ;;
+        wrapper) board=sim-general ;;
+        gdb)     board=gdb-$simulator ;;
+        *) die "unknown mode '$mode'" ;;
     esac
     case $oslib in
         ""|semihost|hostlink) ;;
         *) die "unknown oslib '$oslib'" ;;
     esac
 
-    if [ "$tool" = gdb ] && [[ $board != gdb-* ]]; then
-        die "--tool=gdb requires a gdb-* board"
+    if [ "$tool" = gdb ] && [ "$mode" != gdb ]; then
+        die "--tool=gdb requires --mode=gdb"
     fi
-    if [ "$tool" != gdb ] && [[ $board != sim-* ]]; then
-        die "--tool=$tool requires a sim-* board"
+    if [ "$tool" != gdb ] && [ "$mode" = gdb ]; then
+        die "--mode=gdb requires --tool=gdb"
+    fi
+    if [ "$tool" = picolibc ] && [ "$mode" != wrapper ]; then
+        die "--tool=picolibc requires --mode=wrapper"
     fi
     if ! [[ $jobs =~ ^[1-9][0-9]*$ ]]; then
         die "--jobs must be a positive number"
@@ -278,18 +294,23 @@ check_toolchain_args() {
     fi
 
     if [ "$category" = linux ]; then
+        [ "$family" = riscv ] || die "Linux toolchains are supported only for RISC-V targets"
         [ -z "$oslib" ] || die "--oslib is not supported for Linux toolchains"
-        [ "$board" = sim-general ] || die "Linux toolchains require --board=sim-general"
+        if [ "$simulator" != qemu ] || [ "$mode" != wrapper ]; then
+            die "Linux toolchains require --simulator=qemu and --mode=wrapper"
+        fi
         return
     fi
 
-    [ "$board" != sim-general ] || die "--board=sim-general requires a Linux toolchain"
     oslib=${oslib:-semihost}
-    if [ "$oslib" = hostlink ] && [[ $board != *-nsim ]]; then
-        die "--oslib=hostlink requires an nSIM board"
-    fi
     if [ "$tool" = picolibc ] && [ "$oslib" != semihost ]; then
         die "--tool=picolibc supports only --oslib=semihost"
+    fi
+    if [ "$oslib" = hostlink ]; then
+        [ "$family" = arc ] || die "--oslib=hostlink is supported only for ARC targets"
+        if [ "$simulator" != nsim ] || [ "$mode" != dejagnu ]; then
+            die "--oslib=hostlink requires --simulator=nsim and --mode=dejagnu"
+        fi
     fi
 }
 
@@ -357,6 +378,25 @@ check_multilib() {
     fi
 }
 
+# Check that the selected target configuration is supported by --simulator.
+check_target_simulator() {
+    local defines
+
+    [ "$family" = arc ] || return 0
+    defines=$("$gcc" "${flags[@]}" -E -dM -x c /dev/null)
+    if grep -qE '#define __ARC_(FPX_QUARK|FPU_QUARK2)__ ' <<< "$defines"; then
+        die "QuarkSE EM is not supported"
+    fi
+    if [ "$simulator" = qemu ]; then
+        if grep -q '#define __BIG_ENDIAN__ ' <<< "$defines"; then
+            die "--simulator=qemu is not supported for big-endian ARC"
+        fi
+        if grep -qE '#define __ARC(600|601|700)__ ' <<< "$defines"; then
+            die "--simulator=qemu is not supported for ARC600/ARC700 targets"
+        fi
+    fi
+}
+
 # Environment
 
 # Export the DEJAGNU_* variables the boards need for the toolchain and oslib
@@ -418,22 +458,18 @@ set_board_env() {
 }
 
 # Set wrapper to the scripts/wrapper program that runs the toolchain programs
-# on the board. sim-general runs the user-mode QEMU wrappers of Linux
-# toolchains.
+# in --mode=wrapper.
 find_wrapper() {
-    local simulator=${board#*-}
-
-    if [ "$board" = sim-general ]; then simulator=qemu; fi
     wrapper=$WRAPPERS_DIR/$simulator/$triplet-run
     [ -x "$wrapper" ] || die "$wrapper not found"
 }
 
-# Put the simulator wrappers of sim-general, the toolchain, DejaGnu, nSIM and
-# QEMU first in PATH.
+# Put the simulator wrappers (for --mode=wrapper), the toolchain, DejaGnu,
+# nSIM and QEMU first in PATH.
 set_path() {
     local paths=()
 
-    if [ "$board" = sim-general ]; then
+    if [ "$mode" = wrapper ]; then
         find_wrapper
         paths+=("$(dirname "$wrapper")")
     fi
@@ -453,7 +489,7 @@ set_path() {
     paths+=("$PATH")
     # The gdb-* boards call ss(8), which is in /usr/sbin on some
     # distributions.
-    if [[ $board == gdb-* ]]; then
+    if [ "$mode" = gdb ]; then
         paths+=(/usr/sbin)
     fi
     PATH=$(IFS=:; echo "${paths[*]}")
@@ -470,12 +506,13 @@ set_environment() {
     if [ "$tool" = picolibc ]; then
         command -v meson > /dev/null || die "meson not found"
         command -v ninja > /dev/null || die "ninja not found"
-        if [[ $board == *-nsim ]] && ! command -v nsimdrv > /dev/null; then
-            die "nsimdrv not found"
+        if [ "$simulator" = nsim ] && ! command -v nsimdrv > /dev/null; then
+            die "nsimdrv not found; use --nsim-home-dir"
         fi
     else
         command -v runtest > /dev/null || die "runtest not found; use --dejagnu-dir"
-        if [[ $board == *-nsim ]] && [ -z "${DEJAGNU_NSIM_EXE+set}" ] &&
+        if [ "$simulator" = nsim ] &&
+           { [ "$mode" = wrapper ] || [ -z "${DEJAGNU_NSIM_EXE+set}" ]; } &&
            ! command -v nsimdrv > /dev/null; then
             die "nsimdrv not found; use --nsim-home-dir"
         fi
@@ -869,9 +906,10 @@ main() {
     check_toolchain_args
     multilib_flags
     check_multilib
+    check_target_simulator
     set_environment
 
-    log "target $triplet ($category, $libc${oslib:+, $oslib}), board $target_board"
+    log "target $triplet ($category, $libc${oslib:+, $oslib}), simulator $simulator ($mode), board $target_board"
     case $tool in
         gcc|g++|libstdc++|picolibc) ;;
         *) if [ "$jobs" -gt 1 ]; then log "--jobs is ignored for --tool=$tool"; fi ;;
@@ -891,7 +929,8 @@ main() {
     save_results
 
     [ -f "$results_dir/$tool.sum" ] || die "no results for $tool"
-    python3 "$SCRIPTS_DIR/testsuite-summary" "$tool" "$results_dir/$tool.sum" || true
+    python3 "$SCRIPTS_DIR/testsuite-summary" "$tool" "$results_dir/$tool.sum" ||
+        die "incomplete results for $tool"
     log "results are in $results_dir"
 }
 

@@ -860,12 +860,14 @@ stamps/build-dejagnu: $(DEJAGNU_SRCDIR)
 
 CHECK_TARGET_CFLAGS ?= no-flags
 CHECK_JOBS ?= 1
+CHECK_MODE ?= dejagnu
 TEST_WORK_DIR := $(builddir)/build-tests
 TEST_RESULTS_DIR := $(TEST_WORK_DIR)/results
 
 RUN_TESTS := $(srcdir)/scripts/run-tests.sh \
 	--toolchain-dir=$(INSTALL_DIR) \
-	--dejagnu=$(INSTALL_DIR) \
+	--dejagnu-dir=$(INSTALL_DIR) \
+	--simulator=$(WITH_SIM) \
 	--binutils-src=$(BINUTILS_SRCDIR) \
 	--gcc-src=$(GCC_SRCDIR) \
 	--gdb-src=$(GDB_SRCDIR) \
@@ -876,10 +878,6 @@ RUN_TESTS := $(srcdir)/scripts/run-tests.sh \
 	--target-cflags='$(CHECK_TARGET_CFLAGS)' \
 	--runtest-flags='$(RUNTESTFLAGS)' \
 	--jobs=$(CHECK_JOBS)
-
-# The GDB testsuite runs the simulator as a GDB server.
-SIM_BOARD := sim-$(WITH_SIM)
-GDB_BOARD := gdb-$(WITH_SIM)
 
 comma := ,
 empty :=
@@ -984,26 +982,26 @@ report-picolibc: stamps/check-picolibc-baremetal
 # A failing test does not make a check fail, only a testsuite without results.
 stamps/check-gcc-baremetal: $(CHECK_DEPENDENCIES)
 	for tool in $(CHECK_GCC_TOOLS); do \
-		$(RUN_TESTS) --board=$(SIM_BOARD) --tool=$$tool || exit 1; \
+		$(RUN_TESTS) --mode=$(CHECK_MODE) --tool=$$tool || exit 1; \
 	done
 	mkdir -p $(dir $@) && touch $@
 
 stamps/check-binutils-baremetal: $(CHECK_DEPENDENCIES)
 	for tool in $(CHECK_BINUTILS_TOOLS); do \
-		$(RUN_TESTS) --board=$(SIM_BOARD) --tool=$$tool || exit 1; \
+		$(RUN_TESTS) --mode=$(CHECK_MODE) --tool=$$tool || exit 1; \
 	done
 	mkdir -p $(dir $@) && touch $@
 
 stamps/check-gdb-baremetal: stamps/build-gdb-baremetal $(CHECK_DEPENDENCIES)
-	$(RUN_TESTS) --board=$(GDB_BOARD) --tool=gdb
+	$(RUN_TESTS) --mode=gdb --tool=gdb
 	mkdir -p $(dir $@) && touch $@
 
 stamps/check-newlib-baremetal: $(CHECK_DEPENDENCIES)
-	$(RUN_TESTS) --board=$(SIM_BOARD) --tool=newlib
+	$(RUN_TESTS) --mode=$(CHECK_MODE) --tool=newlib
 	mkdir -p $(dir $@) && touch $@
 
 stamps/check-picolibc-baremetal: $(CHECK_DEPENDENCIES)
-	$(RUN_TESTS) --board=$(SIM_BOARD) --tool=picolibc
+	$(RUN_TESTS) --mode=wrapper --tool=picolibc
 	mkdir -p $(dir $@) && touch $@
 
 clean:
