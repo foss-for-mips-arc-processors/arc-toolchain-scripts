@@ -15,8 +15,8 @@
 # You should have received a copy of the GNU General Public License
 # along with DejaGnu.  If not, see <http://www.gnu.org/licenses/>.
 
-# Board that runs programs with <target_alias>-run from PATH, e.g. the
-# user-mode QEMU wrappers of scripts/wrapper/qemu for Linux toolchains.
+# Board that runs programs with <target_alias>-run from PATH, i.e. the
+# simulator wrappers of scripts/wrapper/{nsim,qemu}.
 #
 # Usage:
 #   runtest --target_board=sim-general[/<multilib flags>]
