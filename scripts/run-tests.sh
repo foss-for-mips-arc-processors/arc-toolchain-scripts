@@ -641,11 +641,12 @@ prepare_workdir() {
             # crosstool-NG links GDB statically against a termcap-only ncurses
             # without an 'ansi' fallback, while GDB's TUI harness sets
             # TERM=ansi. Provide a termcap file from the host terminfo database
-            # if TERMCAP is not set.
+            # if TERMCAP is not set. Pass -r -T so color capabilities (Co, AF,
+            # AB) are not stripped for BSD termcap compatibility/size limits.
             if [ -z "${TERMCAP:-}" ] && command -v infocmp > /dev/null; then
                 local termcap=$workdir/termcap term
                 for term in ansi ansiw ansis xterm-256color vt100 dumb; do
-                    infocmp -C "$term" 2>/dev/null || true
+                    infocmp -C -r -T "$term" 2>/dev/null || true
                 done > "$termcap"
                 if [ -s "$termcap" ]; then
                     export TERMCAP=$termcap
