@@ -52,8 +52,7 @@ autoconf
 | `check-newlib-baremetal`   | Run the Newlib testsuite                                                 |
 | `check-picolibc-baremetal` | Run the Picolibc tests                                                   |
 | `check-libc-baremetal`     | Run the check for the configured `--with-libc=` (`newlib` or `picolibc`) |
-| `report`                   | Summarize DejaGnu and Picolibc test counts                               |
-| `report-filtered`          | Same results with the family allowlist applied                           |
+| `report`                   | Summarize filtered DejaGnu and Picolibc test counts                      |
 | `openocd`                  | Build and install OpenOCD                                                |
 | `qemu`                     | Build and install QEMU                                                   |
 
@@ -74,12 +73,12 @@ Meson in the non-nano configuration and run through
   no results. The target is recorded as done in `stamps/`, so a repeat run does
   nothing until you remove the stamp (for example `rm stamps/check-gcc-baremetal`)
   or run `make clean`.
-- `<tool>.sum` and `<tool>.log` files (gcc, g++, binutils, gas, ld, gdb, newlib,
-  picolibc) are written to `build-tests/results`. The Picolibc ones are
-  generated from the Meson test log in the DejaGnu format.
-- `report` and `report-filtered` run the matching `check-*` targets first and
-  then print the counts. `report` covers gcc, binutils, gdb and the configured libc.
-  `report-filtered` covers gcc, binutils and, for `newlib`, newlib.
+- `<tool>.sum`, `<tool>.filtered.sum` and `<tool>.log` files (gcc, g++,
+  binutils, gas, ld, gdb, newlib, picolibc) are written to
+  `build-tests/results`. The Picolibc ones are generated from the Meson test
+  log in the DejaGnu format.
+- `report` runs the matching `check-*` targets first and then prints the
+  filtered counts for gcc, binutils, gdb and the configured libc.
 - Pass extra DejaGnu arguments with `make check-gcc-baremetal RUNTESTFLAGS="dg.exp=<test>.c"`
   (for Picolibc they are `meson test` arguments).
 - `CHECK_TARGET_CFLAGS` selects the multilib to test: flags separated by commas,

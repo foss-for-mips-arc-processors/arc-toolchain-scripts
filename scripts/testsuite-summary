@@ -1,10 +1,6 @@
 #!/usr/bin/env python3
 
-"""Summarise DejaGnu .sum files or a Picolibc Meson test log.
-
-This is the unfiltered report. It prints the counts recorded by the test
-harness and does not apply allowlists.
-"""
+"""Summarise DejaGnu .sum files or a Picolibc Meson test log."""
 
 import os
 import re

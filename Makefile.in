@@ -132,7 +132,7 @@ help:
 	@echo "Configure with --target=arc|arceb|arc32|arc64|riscv32|riscv64"
 	@echo "OS: --with-os=baremetal (default) or linux (not implemented yet)"
 	@echo "libc: --with-libc=picolibc (baremetal default), newlib, or glibc (linux default)"
-	@echo "Reports: make report (counts) or make report-filtered (allowlists)"
+	@echo "Reports: make report"
 
 #
 # Git
@@ -850,17 +850,21 @@ stamps/build-dejagnu: $(DEJAGNU_SRCDIR)
 #
 
 # The testsuites are run against the installed toolchain by
-# scripts/run-tests.sh, as in the Jenkins jobs. <tool>.sum and <tool>.log are
-# saved in $(TEST_RESULTS_DIR).
+# scripts/run-tests.sh, as in the Jenkins jobs. <tool>.sum,
+# <tool>.filtered.sum and <tool>.log are saved in $(TEST_RESULTS_DIR).
 #
 # CHECK_TARGET_CFLAGS: multilib flags separated by commas (e.g.
 #   -march=rv32imac,-mabi=ilp32), or no-flags for the compiler defaults.
 # CHECK_JOBS: parallel jobs for the gcc, g++ and Picolibc tests.
 # RUNTESTFLAGS: extra runtest arguments (meson test arguments for Picolibc).
+# CHECK_ALLOWLIST_DIR: allowlist directory (default: scripts/allowlist).
+# CHECK_FILTER: yes (default) or no (--disable-filter).
 
 CHECK_TARGET_CFLAGS ?= no-flags
 CHECK_JOBS ?= 1
 CHECK_MODE ?= dejagnu
+CHECK_ALLOWLIST_DIR ?=
+CHECK_FILTER ?= yes
 TEST_WORK_DIR := $(builddir)/build-tests
 TEST_RESULTS_DIR := $(TEST_WORK_DIR)/results
 
@@ -877,7 +881,9 @@ RUN_TESTS := $(srcdir)/scripts/run-tests.sh \
 	--results-dir=$(TEST_RESULTS_DIR) \
 	--target-cflags='$(CHECK_TARGET_CFLAGS)' \
 	--runtest-flags='$(RUNTESTFLAGS)' \
-	--jobs=$(CHECK_JOBS)
+	--jobs=$(CHECK_JOBS) \
+	$(if $(CHECK_ALLOWLIST_DIR),--allowlist-dir='$(CHECK_ALLOWLIST_DIR)') \
+	$(if $(filter no,$(CHECK_FILTER)),--disable-filter,--enable-filter)
 
 comma := ,
 empty :=
@@ -885,8 +891,8 @@ space := $(empty) $(empty)
 CHECK_GCC_TOOLS := gcc $(if $(filter c++,$(subst $(comma),$(space),$(CONFIGURE_GCC_LANGUAGES))),g++)
 CHECK_BINUTILS_TOOLS := binutils gas ld
 
-# Comma-separated .sum files of the tools $(1).
-result_sums = $(subst $(space),$(comma),$(strip $(foreach tool,$(1),$(TEST_RESULTS_DIR)/$(tool).sum)))
+# Comma-separated .filtered.sum files of the tools $(1).
+result_sums = $(subst $(space),$(comma),$(strip $(foreach tool,$(1),$(TEST_RESULTS_DIR)/$(tool).filtered.sum)))
 
 CHECK_DEPENDENCIES := stamps/build-gcc-stage2-baremetal stamps/build-dejagnu
 
@@ -918,63 +924,23 @@ check-libc-baremetal: stamps/check-$(LIBC)-baremetal
 #
 # Reports
 #
-# report prints DejaGnu (or Meson) counts. report-filtered drops results
-# listed in the family allowlist. ARC Classic allowlists are per CPU.
-# ARC-V allowlists are matched from --with-arch / --with-abi.
-#
 
-ifeq ($(FAMILY),arc)
-ifeq ($(TARGET_CPU),arc32)
-ALLOWLIST_CPU := hs5x
-else ifeq ($(TARGET_CPU),arc64)
-ALLOWLIST_CPU := hs6x
-else
-ALLOWLIST_CPU := archs
-endif
-ifneq ($(WITH_CPU),)
-ALLOWLIST_CPU := $(patsubst --with-cpu=%,%,$(WITH_CPU))
-endif
-FILTER_SCRIPT := $(srcdir)/scripts/testsuite-filter-arc
-FILTER_BASE := $(srcdir)/test/allowlist/arc
-filter_dir = $(FILTER_BASE)/$(1)/$(ALLOWLIST_CPU)/
-FILTER_ENV :=
-else ifeq ($(FAMILY),riscv)
-FILTER_SCRIPT := $(srcdir)/scripts/testsuite-filter-riscv
-FILTER_BASE := $(srcdir)/test/allowlist/riscv
-filter_dir = $(FILTER_BASE)
-FILTER_ENV := REPORT_ARCH=$(patsubst --with-arch=%,%,$(WITH_ARCH)) REPORT_ABI=$(patsubst --with-abi=%,%,$(WITH_ABI)) REPORT_TUNE=$(patsubst --with-tune=%,%,$(WITH_TUNE))
-endif
-
-.PHONY: report report-filtered \
-	report-gcc report-binutils report-gdb report-newlib report-picolibc \
-	report-gcc-filtered report-binutils-filtered report-newlib-filtered
+.PHONY: report \
+	report-gcc report-binutils report-gdb report-newlib report-picolibc
 
 report: report-gcc report-binutils report-gdb report-$(LIBC)
-report-filtered: report-gcc-filtered report-binutils-filtered
-ifeq ($(LIBC),newlib)
-report-filtered: report-newlib-filtered
-endif
 
 report-gcc: stamps/check-gcc-baremetal
 	$(srcdir)/scripts/testsuite-summary gcc $(call result_sums,$(CHECK_GCC_TOOLS))
 
-report-gcc-filtered: stamps/check-gcc-baremetal
-	$(FILTER_ENV) $(FILTER_SCRIPT) gcc $(LIBC) $(call filter_dir,gcc) $(call result_sums,$(CHECK_GCC_TOOLS))
-
 report-binutils: stamps/check-binutils-baremetal
 	$(srcdir)/scripts/testsuite-summary binutils $(call result_sums,$(CHECK_BINUTILS_TOOLS))
-
-report-binutils-filtered: stamps/check-binutils-baremetal
-	$(FILTER_ENV) $(FILTER_SCRIPT) binutils $(LIBC) $(call filter_dir,binutils) $(call result_sums,$(CHECK_BINUTILS_TOOLS))
 
 report-gdb: stamps/check-gdb-baremetal
 	$(srcdir)/scripts/testsuite-summary gdb $(call result_sums,gdb)
 
 report-newlib: stamps/check-newlib-baremetal
 	$(srcdir)/scripts/testsuite-summary newlib $(call result_sums,newlib)
-
-report-newlib-filtered: stamps/check-newlib-baremetal
-	$(FILTER_ENV) $(FILTER_SCRIPT) newlib $(LIBC) $(call filter_dir,newlib) $(call result_sums,newlib)
 
 report-picolibc: stamps/check-picolibc-baremetal
 	$(srcdir)/scripts/testsuite-summary picolibc $(call result_sums,picolibc)

@@ -72,6 +72,10 @@ Options:
   --oslib=OSLIB         semihost (default) or hostlink (ARC with
                         --simulator=nsim --mode=dejagnu only); baremetal
                         toolchains only
+  --allowlist-dir=DIR   allowlist directory for <tool>.filtered.sum
+                        (default: scripts/allowlist)
+  --enable-filter       generate <tool>.filtered.sum (default)
+  --disable-filter      do not generate <tool>.filtered.sum
 
 Multilib options (they must select a multilib of the toolchain unless they are
 the compiler defaults):
@@ -94,8 +98,9 @@ The Picolibc tests are built with Meson from the Picolibc sources and run by
 "meson test" through the scripts/wrapper/{nsim,qemu}/<triplet>-run wrappers
 (--mode=wrapper).
 
---results-dir receives <tool>.sum, <tool>.log and <tool>.site.exp, or
-picolibc.sum (made from the Meson results), picolibc.log and
+--results-dir receives <tool>.sum, <tool>.filtered.sum (unless
+--disable-filter), <tool>.log and <tool>.site.exp, or picolibc.sum (made from
+the Meson results), picolibc.filtered.sum, picolibc.log and
 picolibc.cross.txt. A failing test does not make the script fail; it fails
 only if the testsuite produced no .sum file.
 EOF
@@ -131,6 +136,8 @@ qemu_home_dir=
 runtest_flags=
 jobs=1
 oslib=
+allowlist_dir=
+filter=yes
 with_cpu=
 with_arch=
 with_abi=
@@ -161,6 +168,9 @@ parse_args() {
             -j) [ $# -ge 2 ] || die "-j requires a value"; jobs=$2; shift ;;
             -j*) jobs=${1#-j} ;;
             --oslib=*) oslib=${1#*=} ;;
+            --allowlist-dir=*) allowlist_dir=${1#*=} ;;
+            --enable-filter) filter=yes ;;
+            --disable-filter) filter=no ;;
             --with-cpu=*) with_cpu=${1#*=} ;;
             --with-arch=*) with_arch=${1#*=} ;;
             --with-abi=*) with_abi=${1#*=} ;;
@@ -215,7 +225,8 @@ check_args() {
     fi
 
     for var in toolchain_dir results_dir work_dir src binutils_src gcc_src gdb_src \
-               newlib_src picolibc_src dejagnu_dir nsim_home_dir qemu_home_dir; do
+               newlib_src picolibc_src dejagnu_dir nsim_home_dir qemu_home_dir \
+               allowlist_dir; do
         if [ -n "${!var}" ]; then
             printf -v "$var" '%s' "$(realpath -ms -- "${!var}")"
         fi
@@ -895,12 +906,30 @@ save_results() {
     local name
 
     mkdir -p "$results_dir"
+    rm -f "$results_dir/$tool.filtered.sum"
     for name in "$tool.sum" "$tool.log"; do
         if [ -f "$workdir/$name" ]; then cp "$workdir/$name" "$results_dir/"; fi
     done
     for name in site.exp cross.txt; do
         if [ -f "$workdir/$name" ]; then cp "$workdir/$name" "$results_dir/$tool.$name"; fi
     done
+}
+
+# Filter $results_dir/$tool.sum into $results_dir/$tool.filtered.sum with the
+# JSON allowlists.
+filter_results() {
+    local args=(
+        "--tool=$tool"
+        "--toolchain=$triplet"
+        -o "$results_dir/$tool.filtered.sum"
+        "$results_dir/$tool.sum"
+    )
+
+    if [ -n "$allowlist_dir" ]; then
+        args=("--allowlist-dir=$allowlist_dir" "${args[@]}")
+    fi
+    python3 "$SCRIPTS_DIR/testsuite-filter" "${args[@]}" ||
+        die "cannot filter $tool.sum"
 }
 
 main() {
@@ -935,6 +964,11 @@ main() {
     [ -f "$results_dir/$tool.sum" ] || die "no results for $tool"
     python3 "$SCRIPTS_DIR/testsuite-summary" "$tool" "$results_dir/$tool.sum" ||
         die "incomplete results for $tool"
+    if [ "$filter" = yes ]; then
+        filter_results
+        python3 "$SCRIPTS_DIR/testsuite-summary" "$tool" "$results_dir/$tool.filtered.sum" ||
+            die "incomplete filtered results for $tool"
+    fi
     log "results are in $results_dir"
 }
 

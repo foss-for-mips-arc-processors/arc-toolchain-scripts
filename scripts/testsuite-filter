@@ -1,0 +1,597 @@
+#!/usr/bin/env python3
+
+"""Filter DejaGnu .sum files using JSON allowlists and adjust summary counts.
+
+Allowlist files are JSON objects stored under --allowlist-dir (default:
+<scripts-dir>/allowlist). Each file describes a distinct known issue:
+
+    {
+        "description": "Issue description",
+        "tool": "gcc",
+        "toolchain": "riscv.*",
+        "cpu": ".*",
+        "arch": ".*",
+        "abi": ".*",
+        "tune": ".*",
+        "cmodel": ".*",
+        "cflags": ".*",
+        "tests": [
+            "FAIL: ..."
+        ]
+    }
+
+"tool", "toolchain" and "tests" are required. "description", "cpu" (ARC -mcpu),
+"arch" (RISC-V -march), "abi" (RISC-V -mabi), "tune" (RISC-V -mtune), "cmodel"
+(RISC-V -mcmodel) and "cflags" (extra target flags) are optional. Predicate
+fields other than "tool" are regular expressions matched against the entire
+option value ("" when an option is not set). When all predicates in an
+allowlist file match the run configuration, every matching result line listed
+in "tests" is removed from the .sum output and the DejaGnu summary counts are
+decremented accordingly.
+"""
+
+import argparse
+from collections import Counter
+import io
+import json
+import os
+import re
+import sys
+import tempfile
+
+DEFAULT_ALLOWLIST_DIR = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)),
+    "allowlist",
+)
+
+OPTION_PREDICATE_KEYS = (
+    "cpu",
+    "arch",
+    "abi",
+    "tune",
+    "cmodel",
+    "cflags",
+)
+
+REQUIRED_KEYS = ("tool", "toolchain", "tests")
+ALLOWED_KEYS = frozenset(
+    ("description",) + REQUIRED_KEYS + OPTION_PREDICATE_KEYS
+)
+
+STATUS_TO_SUMMARY = {
+    "PASS": "expected passes",
+    "FAIL": "unexpected failures",
+    "XPASS": "unexpected successes",
+    "XFAIL": "expected failures",
+    "KPASS": "unknown successes",
+    "KFAIL": "known failures",
+    "UNTESTED": "untested testcases",
+    "UNRESOLVED": "unresolved testcases",
+    "UNSUPPORTED": "unsupported tests",
+    "PATH": "paths in test names",
+    "DUPLICATE": "duplicate test names",
+}
+
+TARGET_RE = re.compile(r"^Target is (\S+)\s*$")
+TOOL_HEADER_RE = re.compile(r"^\s*=== (\S+) tests ===\s*$")
+RUNNING_TARGET_RE = re.compile(r"^Running target (\S+)\s*$")
+VARIATION_SUMMARY_RE = re.compile(
+    r"^\s*=== (?P<tool>\S+) Summary for (?P<variation>\S+) ===\s*$"
+)
+TOTAL_SUMMARY_RE = re.compile(r"^\s*=== (?P<tool>\S+) Summary ===\s*$")
+SUMMARY_COUNT_RE = re.compile(
+    r"^(?P<prefix># of (?P<key>.+?)\s+)(?P<count>\d+)(?P<trail>[ \t]*\r?\n?)$"
+)
+RESULT_STATUS_RE = re.compile(
+    r"^(?P<status>" + "|".join(STATUS_TO_SUMMARY.keys()) + r"): "
+)
+
+
+class FilterError(Exception):
+    """Raised on invalid input files, arguments, or allowlist definitions."""
+
+
+def normalize_cflags(raw):
+    if raw is None:
+        return None
+    parts = [part for part in re.split(r"[,\s]+", raw.strip()) if part]
+    if parts == ["no-flags"]:
+        return ""
+    return " ".join(parts)
+
+
+def compile_fullmatch_regex(pattern, field_name, path):
+    if not isinstance(pattern, str):
+        raise FilterError(
+            "{}: '{}' must be a string, got {}".format(
+                path, field_name, type(pattern).__name__
+            )
+        )
+    try:
+        return re.compile(pattern)
+    except re.error as exc:
+        raise FilterError(
+            "{}: invalid regular expression in '{}': {}".format(
+                path, field_name, exc
+            )
+        )
+
+
+def load_allowlist_file(path):
+    try:
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError) as exc:
+        raise FilterError("{}: cannot parse JSON: {}".format(path, exc))
+
+    if not isinstance(data, dict):
+        raise FilterError("{}: allowlist root must be a JSON object".format(path))
+
+    unknown = sorted(set(data.keys()) - ALLOWED_KEYS)
+    if unknown:
+        raise FilterError(
+            "{}: unknown field(s): {}".format(path, ", ".join(unknown))
+        )
+
+    for key in REQUIRED_KEYS:
+        if key not in data:
+            raise FilterError("{}: missing required field '{}'".format(path, key))
+
+    if "description" in data and not isinstance(data["description"], str):
+        raise FilterError("{}: 'description' must be a string".format(path))
+
+    tool = data["tool"]
+    if not isinstance(tool, str) or not tool:
+        raise FilterError("{}: 'tool' must be a non-empty string".format(path))
+
+    toolchain_re = compile_fullmatch_regex(data["toolchain"], "toolchain", path)
+
+    predicates = {}
+    for key in OPTION_PREDICATE_KEYS:
+        if key in data and data[key] is not None:
+            predicates[key] = compile_fullmatch_regex(data[key], key, path)
+
+    raw_tests = data["tests"]
+    if not isinstance(raw_tests, list) or not all(
+        isinstance(item, str) for item in raw_tests
+    ):
+        raise FilterError("{}: 'tests' must be a list of strings".format(path))
+
+    tests = frozenset(item.strip() for item in raw_tests if item.strip())
+
+    return {
+        "path": path,
+        "description": data.get("description", ""),
+        "tool": tool,
+        "toolchain_re": toolchain_re,
+        "predicates": predicates,
+        "tests": tests,
+    }
+
+
+def load_allowlists(allowlist_dir):
+    if not os.path.isdir(allowlist_dir):
+        raise FilterError(
+            "allowlist directory not found: {}".format(allowlist_dir)
+        )
+
+    json_paths = []
+    for root, dirs, files in os.walk(allowlist_dir):
+        dirs.sort()
+        for name in sorted(files):
+            if not name.startswith(".") and name.endswith(".json"):
+                json_paths.append(os.path.join(root, name))
+
+    return [load_allowlist_file(path) for path in json_paths]
+
+
+def parse_variation(variation):
+    parsed = {key: "" for key in OPTION_PREDICATE_KEYS}
+    extra_flags = []
+    parts = variation.split("/")
+    for part in parts[1:]:
+        if not part:
+            continue
+        if part.startswith("-mcpu="):
+            parsed["cpu"] = part[len("-mcpu="):]
+        elif part.startswith("-march="):
+            parsed["arch"] = part[len("-march="):]
+        elif part.startswith("-mabi="):
+            parsed["abi"] = part[len("-mabi="):]
+        elif part.startswith("-mtune="):
+            parsed["tune"] = part[len("-mtune="):]
+        elif part.startswith("-mcmodel="):
+            parsed["cmodel"] = part[len("-mcmodel="):]
+        else:
+            extra_flags.append(part)
+    parsed["cflags"] = " ".join(extra_flags)
+    return parsed
+
+
+def build_config(tool, toolchain, variation, overrides):
+    config = parse_variation(variation) if variation else {
+        key: "" for key in OPTION_PREDICATE_KEYS
+    }
+    config["tool"] = tool
+    config["toolchain"] = toolchain
+    for key in ("tool", "toolchain") + OPTION_PREDICATE_KEYS:
+        if overrides.get(key) is not None:
+            config[key] = overrides[key]
+    return config
+
+
+def allowlist_matches(entry, config):
+    if entry["tool"] != config["tool"]:
+        return False
+    if entry["toolchain_re"].fullmatch(config["toolchain"]) is None:
+        return False
+    for key, regex in entry["predicates"].items():
+        if regex.fullmatch(config[key]) is None:
+            return False
+    return True
+
+
+def select_allowed_tests(allowlists, config):
+    allowed = set()
+    matched_entries = []
+    for entry in allowlists:
+        if allowlist_matches(entry, config):
+            matched_entries.append(entry)
+            allowed.update(entry["tests"])
+    return allowed, matched_entries
+
+
+def result_summary_key(line):
+    match = RESULT_STATUS_RE.match(line)
+    if match:
+        return STATUS_TO_SUMMARY[match.group("status")]
+    if line.startswith("ERROR: (DejaGnu)"):
+        return "DejaGnu errors"
+    return None
+
+
+def adjust_summary_line(line, removed_counts):
+    match = SUMMARY_COUNT_RE.match(line)
+    if not match:
+        return line
+    key = match.group("key")
+    old_count = int(match.group("count"))
+    new_count = old_count - removed_counts.get(key, 0)
+    if new_count <= 0:
+        return None
+    return "{}{}{}".format(
+        match.group("prefix"), new_count, match.group("trail")
+    )
+
+
+def detect_sum_metadata(lines):
+    target = None
+    tool = None
+    for line in lines:
+        if target is None:
+            match = TARGET_RE.match(line)
+            if match:
+                target = match.group(1)
+        if tool is None:
+            match = TOOL_HEADER_RE.match(line)
+            if match:
+                tool = match.group(1)
+        if target is not None and tool is not None:
+            break
+    return tool, target
+
+
+def filter_sum_lines(lines, allowlists, overrides, sum_label="<sum>", verbose=False):
+    detected_tool, detected_target = detect_sum_metadata(lines)
+    current_tool = overrides.get("tool") or detected_tool
+    toolchain = overrides.get("toolchain") or detected_target
+
+    if not current_tool:
+        raise FilterError(
+            "{}: cannot determine tool; pass --tool".format(sum_label)
+        )
+    if not toolchain:
+        raise FilterError(
+            "{}: cannot determine target triplet; pass --toolchain".format(
+                sum_label
+            )
+        )
+
+    output = []
+    in_variation = False
+    summary_mode = None
+    allowed_tests = set()
+    var_removed = Counter()
+    total_removed = Counter()
+    found_summary = False
+
+    for line in lines:
+        tool_match = TOOL_HEADER_RE.match(line)
+        if tool_match:
+            if not overrides.get("tool"):
+                current_tool = tool_match.group(1)
+            in_variation = False
+            summary_mode = None
+            total_removed = Counter()
+            output.append(line)
+            continue
+
+        var_sum_match = VARIATION_SUMMARY_RE.match(line)
+        if var_sum_match:
+            in_variation = False
+            summary_mode = "variation"
+            output.append(line)
+            continue
+
+        tot_sum_match = TOTAL_SUMMARY_RE.match(line)
+        if tot_sum_match:
+            in_variation = False
+            summary_mode = "total"
+            found_summary = True
+            output.append(line)
+            continue
+
+        if summary_mode is not None:
+            stripped = line.strip()
+            if not stripped:
+                output.append(line)
+                continue
+            if line.startswith("# of "):
+                active_removed = (
+                    var_removed if summary_mode == "variation" else total_removed
+                )
+                adjusted = adjust_summary_line(line, active_removed)
+                if adjusted is not None:
+                    output.append(adjusted)
+                continue
+            summary_mode = None
+
+        run_match = RUNNING_TARGET_RE.match(line)
+        if run_match:
+            variation = run_match.group(1)
+            config = build_config(current_tool, toolchain, variation, overrides)
+            allowed_tests, matched_entries = select_allowed_tests(
+                allowlists, config
+            )
+            in_variation = True
+            var_removed = Counter()
+            if verbose:
+                print(
+                    "testsuite-filter: target={}, tool={}, variation={}, "
+                    "matched {} allowlist file(s) ({} test pattern(s))".format(
+                        toolchain,
+                        current_tool,
+                        variation,
+                        len(matched_entries),
+                        len(allowed_tests),
+                    ),
+                    file=sys.stderr,
+                )
+                for entry in matched_entries:
+                    print(
+                        "  - {}{}".format(
+                            os.path.basename(entry["path"]),
+                            ": {}".format(entry["description"])
+                            if entry["description"]
+                            else "",
+                        ),
+                        file=sys.stderr,
+                    )
+            output.append(line)
+            continue
+
+        if in_variation:
+            stripped = line.strip()
+            if stripped and stripped in allowed_tests:
+                summary_key = result_summary_key(line)
+                if summary_key is not None:
+                    var_removed[summary_key] += 1
+                    total_removed[summary_key] += 1
+                continue
+
+        output.append(line)
+
+    if not found_summary:
+        raise FilterError(
+            "{}: no DejaGnu summary found".format(sum_label)
+        )
+
+    if verbose:
+        total_count = sum(total_removed.values())
+        print(
+            "testsuite-filter: filtered {} counted result line(s){}".format(
+                total_count,
+                " ({})".format(
+                    ", ".join(
+                        "{}: {}".format(k, v)
+                        for k, v in sorted(total_removed.items())
+                    )
+                )
+                if total_count
+                else "",
+            ),
+            file=sys.stderr,
+        )
+
+    return output
+
+
+def parse_args(argv):
+    parser = argparse.ArgumentParser(
+        description=(
+            "Filter a DejaGnu .sum file using JSON allowlists and adjust "
+            "summary counts."
+        )
+    )
+    parser.add_argument(
+        "sum_file",
+        metavar="SUM_FILE",
+        help="path to input .sum file",
+    )
+    parser.add_argument(
+        "--allowlist-dir",
+        default=DEFAULT_ALLOWLIST_DIR,
+        help="directory containing JSON allowlist files (default: %(default)s)",
+    )
+    parser.add_argument(
+        "-o",
+        "--output",
+        default=None,
+        help="write filtered .sum output to FILE (default: stdout)",
+    )
+    parser.add_argument(
+        "-i",
+        "--in-place",
+        action="store_true",
+        help="overwrite SUM_FILE in place with filtered results",
+    )
+    parser.add_argument(
+        "--tool",
+        default=None,
+        help="override tool name detected from SUM_FILE",
+    )
+    parser.add_argument(
+        "--toolchain",
+        default=None,
+        help="override target triplet detected from SUM_FILE",
+    )
+    parser.add_argument(
+        "--cpu",
+        "--with-cpu",
+        dest="cpu",
+        default=None,
+        help="override -mcpu value detected from SUM_FILE (ARC)",
+    )
+    parser.add_argument(
+        "--arch",
+        "--with-arch",
+        dest="arch",
+        default=None,
+        help="override -march value detected from SUM_FILE (RISC-V)",
+    )
+    parser.add_argument(
+        "--abi",
+        "--with-abi",
+        dest="abi",
+        default=None,
+        help="override -mabi value detected from SUM_FILE (RISC-V)",
+    )
+    parser.add_argument(
+        "--tune",
+        "--with-tune",
+        dest="tune",
+        default=None,
+        help="override -mtune value detected from SUM_FILE (RISC-V)",
+    )
+    parser.add_argument(
+        "--cmodel",
+        "--with-cmodel",
+        dest="cmodel",
+        default=None,
+        help="override -mcmodel value detected from SUM_FILE (RISC-V)",
+    )
+    parser.add_argument(
+        "--cflags",
+        "--target-cflags",
+        dest="cflags",
+        default=None,
+        help="override extra target cflags detected from SUM_FILE",
+    )
+    parser.add_argument(
+        "-v",
+        "--verbose",
+        action="store_true",
+        help="print matched allowlists and filtered counts to stderr",
+    )
+
+    args = parser.parse_args(argv[1:])
+    if args.in_place and args.output is not None:
+        parser.error("cannot specify both --output and --in-place")
+    return args
+
+
+def write_output(lines, dest_path):
+    if dest_path is None:
+        stdout = io.TextIOWrapper(
+            sys.stdout.buffer, encoding="utf-8", errors="surrogateescape"
+        )
+        stdout.writelines(lines)
+        stdout.flush()
+        stdout.detach()
+        return
+
+    dest_abs = os.path.abspath(dest_path)
+    dest_dir = os.path.dirname(dest_abs)
+    if dest_dir and not os.path.isdir(dest_dir):
+        os.makedirs(dest_dir)
+
+    existing_mode = None
+    if os.path.exists(dest_abs):
+        existing_mode = os.stat(dest_abs).st_mode & 0o7777
+
+    fd, tmp_path = tempfile.mkstemp(prefix=".testsuite-filter-", dir=dest_dir)
+    try:
+        with io.open(
+            fd, "w", encoding="utf-8", errors="surrogateescape"
+        ) as handle:
+            handle.writelines(lines)
+        if existing_mode is not None:
+            os.chmod(tmp_path, existing_mode)
+        else:
+            umask = os.umask(0)
+            os.umask(umask)
+            os.chmod(tmp_path, 0o666 & ~umask)
+        os.replace(tmp_path, dest_abs)
+    except Exception:
+        if os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+        raise
+
+
+def main(argv):
+    args = parse_args(argv)
+
+    if not os.path.isfile(args.sum_file):
+        print(
+            "testsuite-filter: error: file not found: {}".format(args.sum_file),
+            file=sys.stderr,
+        )
+        return 1
+
+    try:
+        allowlists = load_allowlists(args.allowlist_dir)
+        with open(
+            args.sum_file, encoding="utf-8", errors="surrogateescape"
+        ) as handle:
+            lines = handle.readlines()
+
+        overrides = {
+            "tool": args.tool,
+            "toolchain": args.toolchain,
+            "cpu": args.cpu,
+            "arch": args.arch,
+            "abi": args.abi,
+            "tune": args.tune,
+            "cmodel": args.cmodel,
+            "cflags": normalize_cflags(args.cflags),
+        }
+
+        filtered = filter_sum_lines(
+            lines,
+            allowlists,
+            overrides,
+            sum_label=args.sum_file,
+            verbose=args.verbose,
+        )
+
+        dest = args.sum_file if args.in_place else args.output
+        write_output(filtered, dest)
+    except FilterError as exc:
+        print("testsuite-filter: error: {}".format(exc), file=sys.stderr)
+        return 1
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
