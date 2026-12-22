@@ -1,6 +1,4 @@
-# Common part of the sim-nsim and sim-qemu boards: like sim-general, but the
-# simulator is called directly (no scripts/wrapper) with options derived from
-# the multilib flags of the board, as for the gdb-nsim and gdb-qemu boards.
+# Common part of the sim-nsim, sim-qemu and sim-general boards.
 #
 # Environment:
 #   DEJAGNU_CFLAGS, DEJAGNU_LDFLAGS, DEJAGNU_LDSCRIPT
@@ -18,6 +16,92 @@ load_generic_config "sim"
 load_base_board_description "basic-sim"
 
 search_and_load_file "library file" "arc-common.exp" ${boards_dir}
+
+# Cap the output collected from a simulator run so a runaway program (e.g.
+# trap_s 5 looping on an unimplemented syscall with nsim_emt=1) cannot exceed
+# Tcl's 2 GiB string limit in DejaGnu's standard_wait and abort runtest.
+set ::sim_max_output 1048576
+
+proc sim_wait { dest timeout } {
+    if {[board_info host exists name]} {
+        set host [board_info host name]
+    } else {
+        set host "host"
+    }
+
+    if {[info procs timeout_value] ne ""} {
+        set val [timeout_value]
+        if {$val != 0} {
+            set timeout $val
+        }
+    }
+
+    set output ""
+    set status -1
+    set got_eof 0
+
+    if {[info exists exp_close_result]} {
+        unset exp_close_result
+    }
+    remote_expect $host $timeout {
+        -re ".+" {
+            append output $expect_out(buffer)
+            if {[string length $output] < $::sim_max_output} {
+                exp_continue -continue_timer
+            }
+            warning "program output exceeded $::sim_max_output bytes."
+        }
+        timeout {
+            warning "program timed out."
+        }
+        eof {
+            set got_eof 1
+            append output $expect_out(buffer)
+            if {[board_info $host exists fileid_origid]} {
+                global board_info
+
+                set id [board_info $host fileid]
+                set oid [board_info $host fileid_origid]
+                verbose "$id $oid"
+                unset board_info($host,fileid)
+                unset board_info($host,fileid_origid)
+                catch "close -i $id"
+                catch "wait -i $id"
+                set r2 [catch "close $oid" res]
+                if {$r2 != 0} {
+                    verbose "close result is $res"
+                    set status 1
+                } else {
+                    set status 0
+                }
+            } else {
+                set s [wait -i [board_info $host fileid]]
+                if {[lindex $s 0] != 0 && [lindex $s 2] == 0} {
+                    set status [lindex $s 3]
+                    if {[llength $s] > 4 && [lindex $s 4] eq "CHILDKILLED"} {
+                        set status 1
+                    }
+                }
+            }
+        }
+    }
+
+    if {!$got_eof && [board_info $host exists fileid]} {
+        if {[board_info $host exists fileid_origid]} {
+            set pids [pid [board_info $host fileid_origid]]
+        } elseif {[catch "exp_pid -i [board_info $host fileid]" pids] != 0} {
+            set pids {}
+        }
+        foreach spid $pids {
+            if {$spid > 0} {
+                catch {exec sh -c "kill -15 -$spid || kill -15 $spid" >& /dev/null}
+            }
+        }
+    }
+
+    remote_close $host
+    return [list $status $output]
+}
 
 # Multilib flags come with the board variant (e.g. sim-qemu/-mcpu=hs5x).
 process_multilib_options ""
