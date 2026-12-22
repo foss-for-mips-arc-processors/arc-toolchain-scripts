@@ -199,6 +199,8 @@ def main():
     nsim_isa_ext = "-all." + ".".join(extensions)
     subprocess_arguments = [
         "nsimdrv",
+        "-on",
+        "nsim_fast",
         "-p",
         "nsim_isa_family=" + isa_family,
         "-p",

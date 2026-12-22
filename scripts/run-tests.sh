@@ -431,11 +431,11 @@ set_board_env() {
         arc/picolibc/semihost)
             export DEJAGNU_CFLAGS=
             # Move flash off 0x0 so __weak_vector_table does not alias NULL.
-            export DEJAGNU_LDFLAGS="-specs=picolibcpp.specs --crt0=semihost --oslib=semihost -Wl,--no-warn-rwx-segments -Wl,-defsym=__flash=0x1000"
+            export DEJAGNU_LDFLAGS="-specs=picolibcpp.specs --crt0=semihost --oslib=semihost -Wl,--no-warn-rwx-segments -Wl,-defsym=__flash=0x1000 -Wl,-defsym=__flash_size=256M -Wl,-defsym=__ram=0x40000000 -Wl,-defsym=__ram_size=512M -Wl,-defsym=__stack_size=64M"
             ;;
         arc/picolibc/hostlink)
             export DEJAGNU_CFLAGS=
-            export DEJAGNU_LDFLAGS="-specs=picolibcpp.specs --crt0=hl --oslib=hl -Wl,--no-warn-rwx-segments -Wl,-defsym=__flash=0x1000"
+            export DEJAGNU_LDFLAGS="-specs=picolibcpp.specs --crt0=hl --oslib=hl -Wl,--no-warn-rwx-segments -Wl,-defsym=__flash=0x1000 -Wl,-defsym=__flash_size=256M -Wl,-defsym=__ram=0x40000000 -Wl,-defsym=__ram_size=512M -Wl,-defsym=__stack_size=64M"
             export DEJAGNU_NSIM_HOSTLINK=1
             ;;
         riscv/newlib/semihost)
@@ -882,8 +882,7 @@ run_picolibc() {
         riscv) setup+=(-Dstrcmp-pair=true) ;;
     esac
     run_checked "meson setup" "${setup[@]}"
-    # Ninja picks the number of build jobs itself.
-    run_checked "building the Picolibc tests" meson compile -C build
+    run_checked "building the Picolibc tests" meson compile -C build --jobs "$jobs"
 
     # A failing test makes meson exit with a non-zero status.
     log "running meson test in $workdir"

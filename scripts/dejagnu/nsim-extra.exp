@@ -280,8 +280,13 @@ proc nsim_create_flags { {mode gdb} } {
         }
     }
 
+    # nSIM JIT (nsim_fast) aborts on ARCv3 vpack2hl instructions (e.g. in
+    # Picolibc's arc64 memchr).
+    if {![check_target_arc64_64] && ![check_target_arc64_32]} {
+        lappend nsim_flags -on nsim_fast
+    }
     if {$mode == "gdb"} {
-        lappend nsim_flags -on nsim_fast -gdb -reconnect
+        lappend nsim_flags -gdb -reconnect
     }
 
     if {[info exists ::env(DEJAGNU_NSIM_OPTIONS)]} {

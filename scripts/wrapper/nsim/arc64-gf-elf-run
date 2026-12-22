@@ -7,7 +7,7 @@ passed through.
 
 ARCv3 (HS5x, HS6x) options are selected by Tag_ARC_CPU_name.
 
-For ARC Classic Tag_ARC_CPU_name does not identify the -mcpu value: it is
+For ARCompact and ARCv2 Tag_ARC_CPU_name does not identify the -mcpu value: it is
 "arcem" for all ARC EM CPUs, "archs" for all ARC HS CPUs and "arc600" for
 ARC601 too. gas records in Tag_ARC_ISA_config and Tag_ARC_ISA_mpy_option only
 some of the extensions the code uses; e.g. atomics, MUL64 and the FPU control
@@ -45,7 +45,7 @@ NSIM_COMMON_OPTS = [
 ]
 
 # ARCv3 options by Tag_ARC_CPU_name.
-nsim_opts = {
+arcv3_opts = {
     "hs58": [
         "-p nsim_isa_family=av3hs",
         "-p nsim_isa_pc_size=32",
@@ -120,9 +120,7 @@ TAG_CPU_ARC7XX = 2
 TAG_CPU_ARCEM = 3
 TAG_CPU_ARCHS = 4
 
-# ARC Classic options by Tag_ARC_CPU_base: supersets of the -mcpu
-# configurations of GCC.
-arc_classic_opts = {
+arcompact_arcv2_opts = {
     # arc600*, arc601*. ARC601 objects are marked as ARC600.
     TAG_CPU_ARC6XX: [
         "-p nsim_isa_family=a600",
@@ -197,10 +195,12 @@ def get_nsim_opts(attrs, big_endian=False):
     base = attrs.get(TAG_ARC_CPU_BASE, 0)
     cpu_name = attrs.get(TAG_ARC_CPU_NAME)
 
-    if base in arc_classic_opts:
-        opts = list(arc_classic_opts[base])
-    elif cpu_name in nsim_opts:
-        opts = list(nsim_opts[cpu_name])
+    if base in arcompact_arcv2_opts:
+        # nSIM JIT (nsim_fast) aborts on ARCv3 vpack2hl instructions, so enable
+        # it for ARCompact and ARCv2 only.
+        opts = ["-on nsim_fast"] + list(arcompact_arcv2_opts[base])
+    elif cpu_name in arcv3_opts:
+        opts = list(arcv3_opts[cpu_name])
     else:
         raise RuntimeError("unsupported CPU %r for nSIM" % cpu_name)
 
