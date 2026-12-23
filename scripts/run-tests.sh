@@ -99,10 +99,12 @@ The Picolibc tests are built with Meson from the Picolibc sources and run by
 (--mode=wrapper).
 
 --results-dir receives <tool>.sum, <tool>.filtered.sum (unless
---disable-filter), <tool>.log and <tool>.site.exp, or picolibc.sum (made from
-the Meson results), picolibc.filtered.sum, picolibc.log and
-picolibc.cross.txt. A failing test does not make the script fail; it fails
-only if the testsuite produced no .sum file.
+--disable-filter), <tool>.log, <tool>.site.exp and <tool>.info, or picolibc.sum
+(made from the Meson results), picolibc.filtered.sum, picolibc.log,
+picolibc.cross.txt and picolibc.info. <tool>.info records simulator, mode,
+oslib (empty for Linux), DejaGnu board (or picolibc for Picolibc) and
+multilib/--target-cflags as options separated by "/". A failing test does not
+make the script fail; it fails only if the testsuite produced no .sum file.
 EOF
 }
 
@@ -898,6 +900,28 @@ run_picolibc() {
     fi
 }
 
+# Write --results-dir/<tool>.info with the run configuration.
+write_run_info() {
+    local info_board options= sep=
+
+    if [ "$tool" = picolibc ]; then
+        info_board=picolibc
+    else
+        info_board=$board
+    fi
+    for flag in "${flags[@]}"; do
+        options+=$sep$flag
+        sep=/
+    done
+    cat > "$results_dir/$tool.info" <<EOF
+simulator=$simulator
+mode=$mode
+oslib=$oslib
+board=$info_board
+options=$options
+EOF
+}
+
 # Copy the .sum, .log, site.exp and cross.txt files of the work directory to
 # --results-dir; the last two are saved as <tool>.site.exp and
 # <tool>.cross.txt.
@@ -905,6 +929,7 @@ save_results() {
     local name
 
     mkdir -p "$results_dir"
+    write_run_info
     rm -f "$results_dir/$tool.filtered.sum"
     for name in "$tool.sum" "$tool.log"; do
         if [ -f "$workdir/$name" ]; then cp "$workdir/$name" "$results_dir/"; fi
