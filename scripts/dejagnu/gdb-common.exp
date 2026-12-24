@@ -25,6 +25,9 @@ arc_require_ss
 # to gdb_reload instead (as recommended by lib/gdb.exp).
 if {$tool == "gdb"} {
     load_lib "../config/monitor.exp"
+    # It has its own gdb_target_cmd.  Load it now, otherwise a later load (some
+    # tests load it) replaces the version from this file.
+    load_lib gdbserver-support.exp
 
     if {[info procs monitor_gdb_load] eq ""} {
         rename gdb_load monitor_gdb_load
