@@ -121,6 +121,8 @@ if {$tool == "gdb"} {
                 gdb_test "set remote Z-packet disable" "" ""
             }
 
+            arc_restart_simulator
+
             for {set j 1} {$j <= 2} {incr j} {
                 if {[gdb_file_cmd $exec_file]} { return -1 }
 
@@ -169,6 +171,25 @@ if {$tool == "gdb"} {
                 send_gdb "echo The target does not support running in non-stop mode.\\n\n"
             }
             return $res
+        }
+    }
+
+    # Start a new simulator every time a program is going to be downloaded in MI
+    # tests too.
+    load_lib mi-support.exp
+    if {[info procs arc_orig_mi_gdb_target_load] eq ""} {
+        rename mi_gdb_target_load arc_orig_mi_gdb_target_load
+        proc mi_gdb_target_load { } {
+            global mi_gdb_prompt
+            # Disconnect GDB from the previous simulator before it is killed;
+            # otherwise the next -target-select aborts on "Remote connection
+            # closed" while tearing down the old connection.
+            send_gdb "kill\n"
+            gdb_expect 10 {
+                -re ".*$mi_gdb_prompt$" {}
+            }
+            arc_restart_simulator
+            return [arc_orig_mi_gdb_target_load]
         }
     }
 

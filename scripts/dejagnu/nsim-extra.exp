@@ -320,6 +320,14 @@ proc gdb_init { args } {
     return [default_gdb_init {*}$args]
 }
 
+# Start a new nSIM for the next connection of GDB (see gdb-common.exp). With
+# -reconnect nSIM closes and opens its port again after each disconnection, so
+# the next connection may fail or another process may occupy the port.
+proc arc_restart_simulator {} {
+    nsim_target_board
+    nsim_open [target_info nsim_port]
+}
+
 # Reboot nSIM: close it and reopen it on the same port. Naming of this proc
 # is dictated by DejaGnu (<board>_reboot).
 #

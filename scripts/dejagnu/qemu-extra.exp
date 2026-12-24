@@ -166,7 +166,7 @@ proc qemu_open { portnum } {
 }
 
 # Set up the board: QEMU executable and options and a free port.  QEMU itself
-# is started by the gdb_target_monitor wrapper of the board.
+# is started by arc_restart_simulator.
 proc qemu_setup_board {} {
     qemu_create_flags
     if {$::qemu_port eq ""} {
@@ -182,6 +182,12 @@ if {[info commands qemu_real_exit] eq ""} {
         catch qemu_close
         qemu_real_exit {*}$args
     }
+}
+
+# Start a new QEMU for the next connection of GDB (see gdb-common.exp). QEMU
+# gdbstub serves one connection only and QEMU exits on "kill" or program exit.
+proc arc_restart_simulator {} {
+    qemu_open $::qemu_port
 }
 
 proc gdb-qemu_reboot { connhost args } {
