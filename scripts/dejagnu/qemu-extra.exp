@@ -9,8 +9,13 @@
 #                         target)
 #   DEJAGNU_QEMU_OPTIONS  Extra QEMU options
 
-set ::qemu_id ""
-set ::qemu_pid ""
+# This file is read again for another multilib.  Do not forget about the running
+# QEMU and its port in this case.
+foreach var {qemu_id qemu_pid qemu_port} {
+    if {![info exists ::$var]} {
+        set ::$var ""
+    }
+}
 
 # Return the -cpu value for RISC-V
 proc qemu_riscv_cpu { exts } {
@@ -153,7 +158,9 @@ proc qemu_open { portnum } {
 # is started by the gdb_target_monitor wrapper of the board.
 proc qemu_setup_board {} {
     qemu_create_flags
-    set ::qemu_port [arc_get_free_port]
+    if {$::qemu_port eq ""} {
+        set ::qemu_port [arc_get_free_port]
+    }
     set_board_info netport ":$::qemu_port"
 }
 
