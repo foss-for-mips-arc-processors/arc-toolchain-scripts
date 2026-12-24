@@ -167,17 +167,23 @@ proc arc_require_ss { } {
     }
 }
 
-# Wait (up to 20 s) until a GDB server listens on PORTNUM. Otherwise the
-# first "target remote" races with the server start-up and triggers a needless
-# reboot.  Do not probe by connecting: the servers accept one client only.
-proc arc_wait_for_port { portnum } {
+# Wait (up to 20 s) until the GDB server with process id PID listens on PORTNUM.
+# Otherwise the first "target remote" races with the server start-up and
+# triggers a needless reboot.  Return 0 if the server exited or did not start to
+# listen.  Check the owner of the port, because another process may listen on it.
+# Do not probe by connecting: the servers accept one client only.
+proc arc_wait_for_port { portnum pid } {
     arc_require_ss
     for {set i 0} {$i < 200} {incr i} {
-        if {![catch {exec sh -c "ss -ltn | grep -q ':$portnum '"}]} {
+        if {![catch {exec sh -c "ss -ltnp | grep ':$portnum ' | grep -q 'pid=$pid,'"}]} {
             return 1
+        }
+        # An exited server is a zombie until its spawn id is waited for.
+        if {[catch {exec ps -o stat= -p $pid} stat] || [string match "Z*" $stat]} {
+            break
         }
         after 100
     }
-    verbose "nothing listens on port $portnum" 0
+    verbose "the simulator does not listen on port $portnum" 0
     return 0
 }

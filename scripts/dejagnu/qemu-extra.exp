@@ -136,22 +136,33 @@ proc qemu_close {} {
     set ::qemu_pid ""
 }
 
-# Start QEMU listening for GDB on PORTNUM, and wait until it listens.
+# Start QEMU listening for GDB on PORTNUM, and wait until it listens.  If the
+# port is occupied by another process, then use a new one.
 proc qemu_open { portnum } {
     verbose "qemu_open $portnum" 3
 
-    qemu_close
+    for {set i 0} {$i < 5} {incr i} {
+        qemu_close
 
-    set cmd "exec $::qemu_bin $::qemu_flags -gdb tcp::$portnum -S"
-    # Run QEMU without a controlling pty output: the guest output
-    # (semihosting console) would fill the pipe otherwise.  "exec" makes
-    # the pid of the spawned process the pid of QEMU itself.
-    spawn sh -c "$cmd </dev/null >/dev/null 2>>qemu-stderr.log"
-    set ::qemu_id $spawn_id
-    set ::qemu_pid [exp_pid -i $spawn_id]
+        # Without the address QEMU listens on IPv4 and IPv6, and it does not
+        # fail if only one of them is occupied.
+        set cmd "exec $::qemu_bin $::qemu_flags -gdb tcp:127.0.0.1:$portnum -S"
+        # Run QEMU without a controlling pty output: the guest output
+        # (semihosting console) would fill the pipe otherwise.  "exec" makes
+        # the pid of the spawned process the pid of QEMU itself.
+        spawn sh -c "$cmd </dev/null >/dev/null 2>>qemu-stderr.log"
+        set ::qemu_id $spawn_id
+        set ::qemu_pid [exp_pid -i $spawn_id]
 
-    arc_wait_for_port $portnum
-    set ::qemu_port $portnum
+        if {[arc_wait_for_port $portnum $::qemu_pid]} {
+            set ::qemu_port $portnum
+            set ::board_info([target_info name],netport) ":$portnum"
+            return
+        }
+
+        set portnum [arc_get_free_port]
+    }
+    perror "Cannot start QEMU, see qemu-stderr.log"
 }
 
 # Set up the board: QEMU executable and options and a free port.  QEMU itself
@@ -175,7 +186,7 @@ if {[info commands qemu_real_exit] eq ""} {
 
 proc gdb-qemu_reboot { connhost args } {
     verbose "gdb-qemu_reboot $connhost $args" 3
-    # The port must stay the same: the GDB testsuite already knows it.
+    # Keep the port if possible: a test might already know it.
     qemu_open $::qemu_port
     return 1
 }

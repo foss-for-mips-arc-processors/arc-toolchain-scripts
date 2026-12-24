@@ -120,16 +120,18 @@ if {$tool == "gdb"} {
             if {[target_info exists disable_z_packet]} {
                 gdb_test "set remote Z-packet disable" "" ""
             }
-            if {[target_info exists gdb_serial]} {
-                set serialport "[target_info gdb_serial]"
-            } elseif {[target_info exists netport]} {
-                set serialport "[target_info netport]"
-            } else {
-                set serialport "[target_info serial]"
-            }
 
             for {set j 1} {$j <= 2} {incr j} {
                 if {[gdb_file_cmd $exec_file]} { return -1 }
+
+                # A port may change after reboot_target.
+                if {[target_info exists gdb_serial]} {
+                    set serialport "[target_info gdb_serial]"
+                } elseif {[target_info exists netport]} {
+                    set serialport "[target_info netport]"
+                } else {
+                    set serialport "[target_info serial]"
+                }
 
                 set res [gdb_target_cmd $targetname $serialport]
                 if {$res == 0} { return 0 }
