@@ -265,21 +265,20 @@ proc gdb_comm_leave { } {
 
 # DejaGnu's remote_reboot strips the /<multilib> suffix and then refuses to
 # reboot, because that short name was never loaded ("board exists").
+# If the global "board" is not set, it loads the board file again instead.
 # Call the board reboot directly. Installed once: this file is read again
 # for another multilib.
 if {[info procs arc_remote_reboot_orig] eq ""} {
     rename remote_reboot arc_remote_reboot_orig
     proc remote_reboot { host } {
-        global board
-        if {[info exists board]} {
-            if {[string match "gdb-nsim*" $board]} {
-                clone_output "\nRebooting $host\n"
-                return [gdb-nsim_reboot $host]
-            }
-            if {[string match "gdb-qemu*" $board]} {
-                clone_output "\nRebooting $host\n"
-                return [gdb-qemu_reboot $host]
-            }
+        set name [board_info $host name]
+        if {[string match "gdb-nsim*" $name]} {
+            clone_output "\nRebooting $host\n"
+            return [gdb-nsim_reboot $host]
+        }
+        if {[string match "gdb-qemu*" $name]} {
+            clone_output "\nRebooting $host\n"
+            return [gdb-qemu_reboot $host]
         }
         return [arc_remote_reboot_orig $host]
     }
